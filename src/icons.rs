@@ -10,6 +10,15 @@ const MAX_ICON_BYTES: usize = 256 * 1024;
 static HTTP_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
 static ICON_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
 
+#[derive(Debug, Clone)]
+pub struct DecodedIcon {
+    pub name: String,
+    pub kind: PackageKind,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
 fn client() -> Option<&'static reqwest::Client> {
     HTTP_CLIENT
         .get_or_init(|| {
@@ -42,26 +51,42 @@ pub fn cached_icon_path(name: &str, kind: PackageKind) -> Option<PathBuf> {
         PackageKind::Formula => "formula",
         PackageKind::Cask => "cask",
     };
-    Some(base.join(format!("{prefix}_{safe_name}.img")))
+    Some(base.join(format!("{prefix}_{safe_name}.png")))
 }
 
-pub fn load_cached_icon(name: &str, kind: PackageKind) -> Option<Vec<u8>> {
-    let path = cached_icon_path(name, kind)?;
-    let bytes = std::fs::read(path).ok()?;
-    if is_supported_raster(&bytes) {
-        Some(bytes)
+fn decode_and_resize(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let thumb = if img.width() > 64 || img.height() > 64 {
+        img.thumbnail(64, 64)
     } else {
-        None
+        img
+    };
+    let rgba = thumb.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 {
+        return None;
     }
+    Some((w, h, rgba.into_raw()))
 }
 
 pub async fn fetch_and_cache_icon(
     name: String,
     kind: PackageKind,
     homepage: String,
-) -> Result<(String, PackageKind, Vec<u8>), String> {
-    if let Some(bytes) = load_cached_icon(&name, kind) {
-        return Ok((name, kind, bytes));
+) -> Result<DecodedIcon, String> {
+    if let Some(path) = cached_icon_path(&name, kind) {
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Some((width, height, rgba)) = decode_and_resize(&bytes) {
+                return Ok(DecodedIcon {
+                    name,
+                    kind,
+                    width,
+                    height,
+                    rgba,
+                });
+            }
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     let _permit = semaphore()
@@ -93,9 +118,9 @@ pub async fn fetch_and_cache_icon(
         if bytes.len() < 64 || bytes.len() > MAX_ICON_BYTES {
             continue;
         }
-        if !is_supported_raster(&bytes) {
+        let Some((width, height, rgba)) = decode_and_resize(&bytes) else {
             continue;
-        }
+        };
 
         if let Some(path) = cached_icon_path(&name, kind) {
             if let Some(parent) = path.parent() {
@@ -103,7 +128,14 @@ pub async fn fetch_and_cache_icon(
             }
             let _ = std::fs::write(path, &bytes);
         }
-        return Ok((name, kind, bytes.to_vec()));
+
+        return Ok(DecodedIcon {
+            name,
+            kind,
+            width,
+            height,
+            rgba,
+        });
     }
 
     Err("No icon found".to_string())
@@ -126,23 +158,4 @@ fn parse_origin_and_host(url: &str) -> Option<(String, String)> {
         return None;
     }
     Some((format!("{}://{}", rest.0, authority), host))
-}
-
-fn is_supported_raster(bytes: &[u8]) -> bool {
-    if bytes.len() < 12 {
-        return false;
-    }
-    // PNG
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return true;
-    }
-    // JPEG
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return true;
-    }
-    // WebP
-    if bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        return true;
-    }
-    false
 }

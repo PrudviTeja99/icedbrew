@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use crate::brew::{self, StreamEvent};
 use crate::catalog::{self, LinuxCatalog};
 use crate::config::AppConfig;
-use crate::icons;
+use crate::icons::{self, DecodedIcon};
 use crate::types::{
     BrewEnvironment, JobOutput, KindFilter, LinuxArchFilter, Package, PackageKind, SidebarTab,
 };
@@ -87,7 +87,7 @@ pub enum Message {
     AppUpdateApplied(Result<(), String>),
     RestartApp,
     OpenUrl(String),
-    IconFetched(Result<(String, PackageKind, Vec<u8>), String>),
+    IconFetched(Result<DecodedIcon, String>),
     StreamTick(StreamEvent),
     StreamReady(mpsc::UnboundedSender<StreamEvent>),
 }
@@ -511,10 +511,12 @@ impl BrewLinuxApp {
                 Task::none()
             }
             Message::IconFetched(res) => {
-                if let Ok((name, kind, bytes)) = res {
-                    self.icon_inflight.remove(&(name.clone(), kind));
-                    self.icon_cache
-                        .insert((name, kind), image::Handle::from_bytes(bytes));
+                if let Ok(icon) = res {
+                    self.icon_inflight.remove(&(icon.name.clone(), icon.kind));
+                    self.icon_cache.insert(
+                        (icon.name, icon.kind),
+                        image::Handle::from_rgba(icon.width, icon.height, icon.rgba),
+                    );
                 }
                 Task::none()
             }
