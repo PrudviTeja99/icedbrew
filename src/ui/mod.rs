@@ -1214,7 +1214,7 @@ impl BrewLinuxApp {
                 .align_y(Alignment::Center);
                 if !self.search_query.is_empty() {
                     search_row = search_row.push(
-                        button(text("✕").size(13))
+                        button(text("Clear").size(12))
                             .style(theme::secondary_button_style(dark))
                             .padding([10, 12])
                             .on_press(Message::SearchChanged(String::new())),
@@ -1410,7 +1410,7 @@ impl BrewLinuxApp {
                 .align_y(Alignment::Center);
                 if !self.search_query.is_empty() {
                     search_row = search_row.push(
-                        button(text("✕").size(13))
+                        button(text("Clear").size(12))
                             .style(theme::secondary_button_style(dark))
                             .padding([10, 12])
                             .on_press(Message::SearchChanged(String::new())),
@@ -2147,9 +2147,9 @@ impl BrewLinuxApp {
                     ]
                     .spacing(4),
                     horizontal_space(),
-                    button(text("✕").size(14))
+                    button(text("Close").size(12))
                         .style(theme::secondary_button_style(dark))
-                        .padding([4, 9])
+                        .padding([5, 10])
                         .on_press(Message::CloseDetail),
                 ]
                 .spacing(10)
