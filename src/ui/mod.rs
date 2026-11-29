@@ -1147,7 +1147,10 @@ impl BrewLinuxApp {
                 left: 0.0,
             });
 
-        scrollable(dash_col).into()
+        scrollable(dash_col)
+            .direction(theme::thin_scrollbar())
+            .style(theme::scrollbar_style(dark))
+            .into()
     }
 
     fn view_discover(&self) -> Element<'_, Message> {
@@ -1319,6 +1322,8 @@ impl BrewLinuxApp {
                 bottom: 8.0,
                 left: 0.0,
             }))
+            .direction(theme::thin_scrollbar())
+            .style(theme::scrollbar_style(dark))
             .height(Length::Fill)
         ]
         .spacing(12)
@@ -1462,6 +1467,8 @@ impl BrewLinuxApp {
                 bottom: 8.0,
                 left: 0.0,
             }))
+            .direction(theme::thin_scrollbar())
+            .style(theme::scrollbar_style(dark))
             .height(Length::Fill)
         ]
         .spacing(12)
@@ -1540,9 +1547,15 @@ impl BrewLinuxApp {
             }
         }
 
-        column![header, scrollable(list_col).height(Length::Fill)]
-            .spacing(14)
-            .into()
+        column![
+            header,
+            scrollable(list_col)
+                .direction(theme::thin_scrollbar())
+                .style(theme::scrollbar_style(dark))
+                .height(Length::Fill)
+        ]
+        .spacing(14)
+        .into()
     }
 
     fn view_activity(&self) -> Element<'_, Message> {
@@ -1627,9 +1640,15 @@ impl BrewLinuxApp {
             }
         }
 
-        column![header, scrollable(col).height(Length::Fill)]
-            .spacing(14)
-            .into()
+        column![
+            header,
+            scrollable(col)
+                .direction(theme::thin_scrollbar())
+                .style(theme::scrollbar_style(dark))
+                .height(Length::Fill)
+        ]
+        .spacing(14)
+        .into()
     }
 
     fn view_settings(&self) -> Element<'_, Message> {
@@ -1823,6 +1842,8 @@ impl BrewLinuxApp {
             ]
             .spacing(14),
         )
+        .direction(theme::thin_scrollbar())
+        .style(theme::scrollbar_style(dark))
         .into()
     }
 
@@ -2243,7 +2264,9 @@ impl BrewLinuxApp {
                 right: 10.0,
                 bottom: 8.0,
                 left: 0.0,
-            })),
+            }))
+            .direction(theme::thin_scrollbar())
+            .style(theme::scrollbar_style(dark)),
         )
         .width(Length::Fixed(376.0))
         .height(Length::Fill)

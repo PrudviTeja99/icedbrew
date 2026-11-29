@@ -1,4 +1,4 @@
-use iced::widget::{button, container};
+use iced::widget::{button, container, scrollable};
 use iced::{Border, Color, Shadow, Theme, Vector};
 
 pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
@@ -248,6 +248,43 @@ pub fn secondary_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> 
                 radius: 8.0.into(),
             },
             ..Default::default()
+        }
+    }
+}
+
+pub fn thin_scrollbar() -> scrollable::Direction {
+    scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(6)
+            .scroller_width(6)
+            .margin(2),
+    )
+}
+
+pub fn scrollbar_style(dark: bool) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
+    let c = colors(dark);
+    move |_, status| {
+        let scroller_color = if matches!(status, scrollable::Status::Active) {
+            c.border
+        } else {
+            c.text_muted
+        };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                color: scroller_color,
+                border: Border {
+                    radius: 4.0.into(),
+                    ..Default::default()
+                },
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
         }
     }
 }
