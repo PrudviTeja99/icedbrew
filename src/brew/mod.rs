@@ -200,6 +200,43 @@ pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String>
     Ok(packages)
 }
 
+pub async fn fetch_taps(brew_path: PathBuf) -> Result<Vec<String>, String> {
+    let output = brew_command(&brew_path)
+        .arg("tap")
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run brew tap: {e}"))?;
+
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+
+    let taps = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok(taps)
+}
+
+pub async fn cleanup_dry_run(brew_path: PathBuf) -> Result<String, String> {
+    let output = brew_command(&brew_path)
+        .args(["cleanup", "-n"])
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run brew cleanup -n: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| l.trim().to_string())
+        .unwrap_or_else(|| "Nothing to clean up".to_string());
+    Ok(summary)
+}
+
 #[derive(Debug, Clone)]
 pub enum StreamEvent {
     Line(u64, String),

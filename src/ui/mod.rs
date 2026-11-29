@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 
 use crate::brew::{self, StreamEvent};
 use crate::catalog::{self, LinuxCatalog};
+use crate::config::AppConfig;
 use crate::types::{
     BrewEnvironment, JobOutput, KindFilter, LinuxArchFilter, Package, PackageKind, SidebarTab,
 };
@@ -67,6 +68,13 @@ pub enum Message {
     RunUpgradeAll,
     RunDoctor,
     RunCleanup,
+    CheckCleanupPreview,
+    CleanupPreviewLoaded(Result<String, String>),
+    ExportBrewfile,
+    TapsLoaded(Result<Vec<String>, String>),
+    TapInputChanged(String),
+    AddTap,
+    RemoveTap(String),
     RefreshInstalled,
     RefreshCatalog,
     ClearCompletedJobs,
@@ -112,15 +120,20 @@ pub struct BrewLinuxApp {
     update_ready_to_restart: bool,
     update_status: Option<String>,
     appimage_path: Option<PathBuf>,
+    taps: Vec<String>,
+    tap_input: String,
+    cleanup_preview: Option<String>,
 }
 
 impl BrewLinuxApp {
     pub fn boot() -> (Self, Task<Message>) {
+        let cfg = AppConfig::load();
+        let custom_path = cfg.custom_brew_path.clone();
         let app = Self {
             tab: SidebarTab::Dashboard,
-            dark_mode: true,
+            dark_mode: cfg.dark_mode,
             env: BrewEnvironment::default(),
-            custom_brew_path: String::new(),
+            custom_brew_path: cfg.custom_brew_path.clone(),
             catalog: None,
             catalog_loading: true,
             catalog_error: None,
@@ -129,10 +142,10 @@ impl BrewLinuxApp {
             installed_error: None,
             search_query: String::new(),
             kind_filter: KindFilter::All,
-            arch_filter: LinuxArchFilter::Auto,
+            arch_filter: cfg.parsed_arch_filter(),
             library_scope: LibraryScope::All,
-            hide_deprecated: true,
-            greedy_upgrade: false,
+            hide_deprecated: cfg.hide_deprecated,
+            greedy_upgrade: cfg.greedy_upgrade,
             discover_limit: PAGE_SIZE,
             selected_package: None,
             confirm_uninstall: None,
@@ -146,6 +159,9 @@ impl BrewLinuxApp {
             update_ready_to_restart: false,
             update_status: None,
             appimage_path: updater::appimage_writable_path(),
+            taps: Vec::new(),
+            tap_input: String::new(),
+            cleanup_preview: None,
         };
 
         let load_cat = Task::perform(
@@ -156,7 +172,12 @@ impl BrewLinuxApp {
             },
             Message::CatalogLoaded,
         );
-        let probe = Task::perform(brew::probe_environment(None), Message::EnvProbed);
+        let probe_arg = if custom_path.trim().is_empty() {
+            None
+        } else {
+            Some(custom_path)
+        };
+        let probe = Task::perform(brew::probe_environment(probe_arg), Message::EnvProbed);
         let check_upd = Task::perform(updater::check_for_update(), Message::UpdateCheckResult);
 
         (app, Task::batch([load_cat, probe, check_upd]))
@@ -260,6 +281,7 @@ impl BrewLinuxApp {
             Message::ArchFilterChanged(af) => {
                 self.arch_filter = af;
                 self.discover_limit = PAGE_SIZE;
+                self.save_config();
                 Task::none()
             }
             Message::LibraryScopeChanged(scope) => {
@@ -268,14 +290,17 @@ impl BrewLinuxApp {
             }
             Message::ToggleHideDeprecated(v) => {
                 self.hide_deprecated = v;
+                self.save_config();
                 Task::none()
             }
             Message::ToggleGreedyUpgrade(v) => {
                 self.greedy_upgrade = v;
+                self.save_config();
                 Task::none()
             }
             Message::ToggleDarkMode(v) => {
                 self.dark_mode = v;
+                self.save_config();
                 Task::none()
             }
             Message::ShowMoreDiscover => {
@@ -339,7 +364,54 @@ impl BrewLinuxApp {
                 self.spawn_brew_job(args)
             }
             Message::RunDoctor => self.spawn_brew_job(vec!["doctor".to_string()]),
-            Message::RunCleanup => self.spawn_brew_job(vec!["cleanup".to_string()]),
+            Message::RunCleanup => {
+                self.cleanup_preview = None;
+                self.spawn_brew_job(vec!["cleanup".to_string()])
+            }
+            Message::CheckCleanupPreview => {
+                let Some(path) = self.env.path_used.as_ref().map(PathBuf::from) else {
+                    return Task::none();
+                };
+                self.cleanup_preview = Some("Checking reclaimable space...".to_string());
+                Task::perform(brew::cleanup_dry_run(path), Message::CleanupPreviewLoaded)
+            }
+            Message::CleanupPreviewLoaded(res) => {
+                self.cleanup_preview = Some(match res {
+                    Ok(s) => s,
+                    Err(e) => e,
+                });
+                Task::none()
+            }
+            Message::ExportBrewfile => {
+                let target = dirs::home_dir()
+                    .map(|h| h.join("Brewfile"))
+                    .unwrap_or_else(|| PathBuf::from("Brewfile"));
+                self.spawn_brew_job(vec![
+                    "bundle".to_string(),
+                    "dump".to_string(),
+                    "--force".to_string(),
+                    format!("--file={}", target.display()),
+                ])
+            }
+            Message::TapsLoaded(res) => {
+                if let Ok(taps) = res {
+                    self.taps = taps;
+                }
+                Task::none()
+            }
+            Message::TapInputChanged(val) => {
+                self.tap_input = val;
+                Task::none()
+            }
+            Message::AddTap => {
+                let tap = self.tap_input.trim().to_string();
+                if tap.is_empty() {
+                    return Task::none();
+                }
+                self.tap_input.clear();
+                self.spawn_brew_job(vec!["tap".to_string(), tap])
+            }
+            Message::RemoveTap(tap) => self.spawn_brew_job(vec!["untap".to_string(), tap]),
             Message::RefreshInstalled => self.refresh_installed_task(),
             Message::RefreshCatalog => {
                 self.catalog_loading = true;
@@ -359,6 +431,7 @@ impl BrewLinuxApp {
                 Task::none()
             }
             Message::ApplyCustomBrewPath => {
+                self.save_config();
                 let custom = if self.custom_brew_path.trim().is_empty() {
                     None
                 } else {
@@ -433,13 +506,27 @@ impl BrewLinuxApp {
         }
     }
 
+    fn save_config(&self) {
+        let mut cfg = AppConfig {
+            dark_mode: self.dark_mode,
+            arch_filter: String::new(),
+            hide_deprecated: self.hide_deprecated,
+            greedy_upgrade: self.greedy_upgrade,
+            custom_brew_path: self.custom_brew_path.clone(),
+        };
+        cfg.set_arch_filter(self.arch_filter);
+        cfg.save();
+    }
+
     fn refresh_installed_task(&mut self) -> Task<Message> {
         let Some(path) = self.env.path_used.as_ref().map(PathBuf::from) else {
             self.installed_loading = false;
             return Task::none();
         };
         self.installed_loading = true;
-        Task::perform(brew::fetch_installed(path), Message::InstalledLoaded)
+        let inst = Task::perform(brew::fetch_installed(path.clone()), Message::InstalledLoaded);
+        let taps = Task::perform(brew::fetch_taps(path), Message::TapsLoaded);
+        Task::batch([inst, taps])
     }
 
     fn spawn_brew_job(&mut self, args: Vec<String>) -> Task<Message> {
@@ -791,6 +878,10 @@ impl BrewLinuxApp {
                     .style(theme::secondary_button_style(dark))
                     .padding([8, 14])
                     .on_press(Message::RunCleanup),
+                button(text("Export Brewfile").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::ExportBrewfile),
             ]
             .spacing(8),
         ]
@@ -1509,6 +1600,68 @@ impl BrewLinuxApp {
                             .on_press(Message::RefreshCatalog),
                     ]
                     .spacing(8)
+                )
+                .padding(16)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+                container(
+                    column![
+                        text("Maintenance & Taps").size(16).color(c.text_primary),
+                        row![
+                            button(text("Preview Cleanup Space").size(12))
+                                .style(theme::secondary_button_style(dark))
+                                .padding([7, 12])
+                                .on_press(Message::CheckCleanupPreview),
+                            button(text("Run Cleanup").size(12))
+                                .style(theme::secondary_button_style(dark))
+                                .padding([7, 12])
+                                .on_press(Message::RunCleanup),
+                            button(text("Export ~/Brewfile").size(12))
+                                .style(theme::secondary_button_style(dark))
+                                .padding([7, 12])
+                                .on_press(Message::ExportBrewfile),
+                        ]
+                        .spacing(8),
+                        text(
+                            self.cleanup_preview
+                                .as_deref()
+                                .unwrap_or("Click Preview Cleanup Space to check reclaimable cache size")
+                        )
+                        .size(12)
+                        .color(c.text_muted),
+                        horizontal_rule(1),
+                        text(format!("Active Taps ({})", self.taps.len()))
+                            .size(14)
+                            .color(c.text_primary),
+                        row![
+                            text_input("user/repo (e.g. homebrew/cask-fonts)", &self.tap_input)
+                                .on_input(Message::TapInputChanged)
+                                .padding(8)
+                                .width(Length::Fill),
+                            button(text("Add Tap").size(12))
+                                .style(theme::accent_button_style(dark))
+                                .padding([8, 14])
+                                .on_press(Message::AddTap),
+                        ]
+                        .spacing(8),
+                        {
+                            let mut taps_col = Column::new().spacing(6);
+                            for tap in &self.taps {
+                                taps_col = taps_col.push(
+                                    row![
+                                        text(tap.clone()).size(12).color(c.text_primary).width(Length::Fill),
+                                        button(text("Untap").size(11))
+                                            .style(theme::secondary_button_style(dark))
+                                            .padding([4, 10])
+                                            .on_press(Message::RemoveTap(tap.clone())),
+                                    ]
+                                    .align_y(Alignment::Center),
+                                );
+                            }
+                            taps_col
+                        },
+                    ]
+                    .spacing(10)
                 )
                 .padding(16)
                 .width(Length::Fill)

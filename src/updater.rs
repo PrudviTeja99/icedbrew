@@ -94,10 +94,16 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         return Ok(None);
     }
 
+    let arch_tag = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+
     let asset_url = release
         .assets
         .iter()
-        .find(|a| a.name.ends_with(".AppImage") && a.name.contains("x86_64"))
+        .find(|a| a.name.ends_with(".AppImage") && a.name.contains(arch_tag))
         .or_else(|| release.assets.iter().find(|a| a.name.ends_with(".AppImage")))
         .map(|a| a.browser_download_url.clone());
 
