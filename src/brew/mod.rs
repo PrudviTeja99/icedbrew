@@ -1,0 +1,317 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde::Deserialize;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::mpsc;
+
+use crate::types::{BrewEnvironment, Package, PackageKind};
+
+pub fn resolve_brew_path(custom_path: Option<&str>) -> Option<PathBuf> {
+    if let Some(custom) = custom_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = PathBuf::from(custom);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    let linux_shared = PathBuf::from("/home/linuxbrew/.linuxbrew/bin/brew");
+    if linux_shared.is_file() {
+        return Some(linux_shared);
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        let linux_user = home.join(".linuxbrew").join("bin").join("brew");
+        if linux_user.is_file() {
+            return Some(linux_user);
+        }
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("brew");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+/// Build a `brew` command with:
+/// - `current_dir("/")` so Homebrew never aborts on an unreadable GUI cwd
+/// - `HOMEBREW_NO_ANALYTICS=1`
+/// - Linuxbrew PATH prepended
+/// - `LD_LIBRARY_PATH` sanitized when running inside an AppImage so host
+///   binaries (`brew`, `ruby`, `git`, `curl`) don't load bundled AppImage libs.
+pub fn brew_command(brew_path: &Path) -> Command {
+    let mut cmd = Command::new(brew_path);
+    cmd.current_dir("/");
+    cmd.env("HOMEBREW_NO_ANALYTICS", "1");
+
+    // Sanitize LD_LIBRARY_PATH if launched from an AppImage
+    if std::env::var_os("APPIMAGE").is_some() {
+        if let Some(orig) = std::env::var_os("APPIMAGE_ORIG_LD_LIBRARY_PATH") {
+            if orig.is_empty() {
+                cmd.env_remove("LD_LIBRARY_PATH");
+            } else {
+                cmd.env("LD_LIBRARY_PATH", orig);
+            }
+        } else {
+            cmd.env_remove("LD_LIBRARY_PATH");
+        }
+    }
+
+    let mut path_parts: Vec<String> = vec![
+        "/home/linuxbrew/.linuxbrew/bin".to_string(),
+        "/home/linuxbrew/.linuxbrew/sbin".to_string(),
+    ];
+    if let Some(home) = dirs::home_dir() {
+        path_parts.push(home.join(".linuxbrew/bin").to_string_lossy().into_owned());
+        path_parts.push(home.join(".linuxbrew/sbin").to_string_lossy().into_owned());
+    }
+    if let Ok(existing) = std::env::var("PATH") {
+        if !existing.is_empty() {
+            path_parts.push(existing);
+        }
+    }
+    cmd.env("PATH", path_parts.join(":"));
+    cmd
+}
+
+pub async fn probe_environment(custom_path: Option<String>) -> BrewEnvironment {
+    let Some(path) = resolve_brew_path(custom_path.as_deref()) else {
+        return BrewEnvironment::default();
+    };
+
+    let path_str = path.to_string_lossy().into_owned();
+
+    let version_out = brew_command(&path).arg("--version").output().await;
+    let version = version_out.ok().and_then(|o| {
+        if o.status.success() {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .next()
+                .map(|s| s.trim().to_string())
+        } else {
+            None
+        }
+    });
+
+    let prefix_out = brew_command(&path).arg("--prefix").output().await;
+    let prefix = prefix_out.ok().and_then(|o| {
+        if o.status.success() {
+            Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+        } else {
+            None
+        }
+    });
+
+    BrewEnvironment {
+        installed: version.is_some(),
+        version,
+        prefix,
+        path_used: Some(path_str),
+    }
+}
+
+pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String> {
+    let output = brew_command(&brew_path)
+        .args(["info", "--json=v2", "--installed"])
+        .output()
+        .await
+        .map_err(|e| format!("Failed to spawn brew: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("brew info failed: {}", stderr.trim()));
+    }
+
+    let parsed: BrewInfoV2 = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Failed to parse brew info JSON: {e}"))?;
+
+    let mut packages = Vec::new();
+
+    for f in parsed.formulae {
+        let installed_entry = f.installed.first();
+        let installed_version = installed_entry.map(|i| i.version.clone());
+        let installed_on_request = installed_entry
+            .and_then(|i| i.installed_on_request)
+            .unwrap_or(false);
+        let installed_as_dependency = installed_entry
+            .and_then(|i| i.installed_as_dependency)
+            .unwrap_or(false);
+
+        packages.push(Package {
+            display_name: f.name.clone(),
+            name: f.name,
+            full_name: f.full_name,
+            kind: PackageKind::Formula,
+            installed_version,
+            stable_version: f.versions.and_then(|v| v.stable),
+            description: f.desc,
+            homepage: f.homepage,
+            license: f.license,
+            tap: f.tap,
+            outdated: f.outdated,
+            pinned: f.pinned,
+            installed_on_request,
+            installed_as_dependency,
+            deprecated: f.deprecated,
+            disabled: f.disabled,
+            linux_arches: vec!["installed".to_string()],
+            dependencies: f.dependencies,
+            conflicts_with: f.conflicts_with,
+        });
+    }
+
+    for c in parsed.casks {
+        let display_name = c.name.first().cloned().unwrap_or_else(|| c.token.clone());
+        packages.push(Package {
+            name: c.token.clone(),
+            full_name: c.token,
+            display_name,
+            kind: PackageKind::Cask,
+            installed_version: c.installed,
+            stable_version: c.version,
+            description: c.desc,
+            homepage: c.homepage,
+            license: None,
+            tap: c.tap,
+            outdated: c.outdated,
+            pinned: false,
+            installed_on_request: true,
+            installed_as_dependency: false,
+            deprecated: c.deprecated,
+            disabled: c.disabled,
+            linux_arches: vec!["installed".to_string()],
+            dependencies: Vec::new(),
+            conflicts_with: Vec::new(),
+        });
+    }
+
+    packages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(packages)
+}
+
+#[derive(Debug, Clone)]
+pub enum StreamEvent {
+    Line(u64, String),
+    Finished(u64, i32),
+}
+
+pub async fn run_brew_job(
+    job_id: u64,
+    brew_path: PathBuf,
+    args: Vec<String>,
+    tx: mpsc::UnboundedSender<StreamEvent>,
+) {
+    let mut cmd = brew_command(&brew_path);
+    cmd.args(&args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(StreamEvent::Line(job_id, format!("ERROR spawning brew: {e}")));
+            let _ = tx.send(StreamEvent::Finished(job_id, -1));
+            return;
+        }
+    };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let tx_out = tx.clone();
+    let out_handle = tokio::spawn(async move {
+        if let Some(out) = stdout {
+            let mut lines = BufReader::new(out).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = tx_out.send(StreamEvent::Line(job_id, line));
+            }
+        }
+    });
+
+    let tx_err = tx.clone();
+    let err_handle = tokio::spawn(async move {
+        if let Some(err) = stderr {
+            let mut lines = BufReader::new(err).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let _ = tx_err.send(StreamEvent::Line(job_id, line));
+            }
+        }
+    });
+
+    let status = child.wait().await;
+    let _ = out_handle.await;
+    let _ = err_handle.await;
+
+    let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+    let _ = tx.send(StreamEvent::Finished(job_id, code));
+}
+
+#[derive(Deserialize)]
+struct BrewInfoV2 {
+    #[serde(default)]
+    formulae: Vec<InstalledFormula>,
+    #[serde(default)]
+    casks: Vec<InstalledCask>,
+}
+
+#[derive(Deserialize)]
+struct InstalledFormula {
+    name: String,
+    full_name: String,
+    desc: Option<String>,
+    homepage: Option<String>,
+    license: Option<String>,
+    tap: String,
+    #[serde(default)]
+    outdated: bool,
+    #[serde(default)]
+    pinned: bool,
+    #[serde(default)]
+    deprecated: bool,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    dependencies: Vec<String>,
+    #[serde(default)]
+    conflicts_with: Vec<String>,
+    versions: Option<FormulaVersions>,
+    #[serde(default)]
+    installed: Vec<FormulaInstalledEntry>,
+}
+
+#[derive(Deserialize)]
+struct FormulaVersions {
+    stable: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FormulaInstalledEntry {
+    version: String,
+    installed_on_request: Option<bool>,
+    installed_as_dependency: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct InstalledCask {
+    token: String,
+    #[serde(default)]
+    name: Vec<String>,
+    desc: Option<String>,
+    homepage: Option<String>,
+    tap: String,
+    version: Option<String>,
+    installed: Option<String>,
+    #[serde(default)]
+    outdated: bool,
+    #[serde(default)]
+    deprecated: bool,
+    #[serde(default)]
+    disabled: bool,
+}

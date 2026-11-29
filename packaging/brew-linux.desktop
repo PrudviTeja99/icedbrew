@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Brew Linux
+Comment=Universal Linux GUI manager for Homebrew formulae and Linux casks
+Exec=brew-linux
+Icon=brew-linux
+Categories=System;PackageManager;Utility;
+Terminal=false
