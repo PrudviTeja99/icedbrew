@@ -7,9 +7,9 @@ use chrono::Local;
 use iced::futures::SinkExt;
 use iced::widget::{
     button, checkbox, column, container, horizontal_rule, horizontal_space, pick_list, row,
-    scrollable, text, text_input, Column, Row,
+    scrollable, svg, text, text_input, vertical_space, Column, Row,
 };
-use iced::{Alignment, Color, Element, Length, Subscription, Task, Theme};
+use iced::{Alignment, Color, Element, Font, Length, Subscription, Task, Theme};
 use tokio::sync::mpsc;
 
 use crate::brew::{self, StreamEvent};
@@ -20,6 +20,24 @@ use crate::types::{
 use crate::updater::{self, UpdateInfo};
 
 const PAGE_SIZE: usize = 100;
+const LOGO_SVG: &[u8] = include_bytes!("../../packaging/icedbrew.svg");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryScope {
+    All,
+    Requested,
+    Dependencies,
+}
+
+impl LibraryScope {
+    fn label(self) -> &'static str {
+        match self {
+            LibraryScope::All => "All Installed",
+            LibraryScope::Requested => "Requested",
+            LibraryScope::Dependencies => "Dependencies",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -28,9 +46,11 @@ pub enum Message {
     EnvProbed(BrewEnvironment),
     InstalledLoaded(Result<Vec<Package>, String>),
     SelectTab(SidebarTab),
+    BrowseLinuxCasks,
     SearchChanged(String),
     KindFilterChanged(KindFilter),
     ArchFilterChanged(LinuxArchFilter),
+    LibraryScopeChanged(LibraryScope),
     ToggleHideDeprecated(bool),
     ToggleGreedyUpgrade(bool),
     ToggleDarkMode(bool),
@@ -47,6 +67,7 @@ pub enum Message {
     RunCleanup,
     RefreshInstalled,
     RefreshCatalog,
+    ClearCompletedJobs,
     CustomBrewPathChanged(String),
     ApplyCustomBrewPath,
     CheckForUpdate,
@@ -73,6 +94,7 @@ pub struct BrewLinuxApp {
     search_query: String,
     kind_filter: KindFilter,
     arch_filter: LinuxArchFilter,
+    library_scope: LibraryScope,
     hide_deprecated: bool,
     greedy_upgrade: bool,
     discover_limit: usize,
@@ -105,6 +127,7 @@ impl BrewLinuxApp {
             search_query: String::new(),
             kind_filter: KindFilter::All,
             arch_filter: LinuxArchFilter::Auto,
+            library_scope: LibraryScope::All,
             hide_deprecated: true,
             greedy_upgrade: false,
             discover_limit: PAGE_SIZE,
@@ -122,7 +145,11 @@ impl BrewLinuxApp {
         };
 
         let load_cat = Task::perform(
-            async { tokio::task::spawn_blocking(LinuxCatalog::load).await.unwrap_or_else(|e| Err(e.to_string())) },
+            async {
+                tokio::task::spawn_blocking(LinuxCatalog::load)
+                    .await
+                    .unwrap_or_else(|e| Err(e.to_string()))
+            },
             Message::CatalogLoaded,
         );
         let probe = Task::perform(brew::probe_environment(None), Message::EnvProbed);
@@ -132,7 +159,10 @@ impl BrewLinuxApp {
     }
 
     pub fn title(&self) -> String {
-        "IcedBrew — Linux Homebrew Formulae & Casks".to_string()
+        format!(
+            "IcedBrew {} — Linux Homebrew Manager",
+            updater::CURRENT_VERSION
+        )
     }
 
     pub fn theme(&self) -> Theme {
@@ -166,9 +196,9 @@ impl BrewLinuxApp {
                         job.exit_code = Some(code);
                     }
                     self.status_banner = Some(if code == 0 {
-                        format!("Job #{job_id} completed successfully.")
+                        format!("Job #{job_id} completed")
                     } else {
-                        format!("Job #{job_id} exited with code {code}.")
+                        format!("Job #{job_id} failed (exit {code})")
                     });
                     self.refresh_installed_task()
                 }
@@ -207,6 +237,12 @@ impl BrewLinuxApp {
                 self.tab = tab;
                 Task::none()
             }
+            Message::BrowseLinuxCasks => {
+                self.tab = SidebarTab::Discover;
+                self.kind_filter = KindFilter::Casks;
+                self.discover_limit = PAGE_SIZE;
+                Task::none()
+            }
             Message::SearchChanged(q) => {
                 self.search_query = q;
                 self.discover_limit = PAGE_SIZE;
@@ -220,6 +256,10 @@ impl BrewLinuxApp {
             Message::ArchFilterChanged(af) => {
                 self.arch_filter = af;
                 self.discover_limit = PAGE_SIZE;
+                Task::none()
+            }
+            Message::LibraryScopeChanged(scope) => {
+                self.library_scope = scope;
                 Task::none()
             }
             Message::ToggleHideDeprecated(v) => {
@@ -288,8 +328,16 @@ impl BrewLinuxApp {
             Message::RefreshInstalled => self.refresh_installed_task(),
             Message::RefreshCatalog => {
                 self.catalog_loading = true;
-                self.status_banner = Some("Refreshing Linux catalog from formulae.brew.sh...".to_string());
-                Task::perform(catalog::refresh_catalog_from_network(), Message::CatalogRefreshed)
+                self.status_banner =
+                    Some("Refreshing catalog from formulae.brew.sh...".to_string());
+                Task::perform(
+                    catalog::refresh_catalog_from_network(),
+                    Message::CatalogRefreshed,
+                )
+            }
+            Message::ClearCompletedJobs => {
+                self.jobs.retain(|j| j.running);
+                Task::none()
             }
             Message::CustomBrewPathChanged(p) => {
                 self.custom_brew_path = p;
@@ -317,10 +365,8 @@ impl BrewLinuxApp {
                     }
                     Ok(None) => {
                         self.available_update = None;
-                        self.update_status = Some(format!(
-                            "Up to date ({})",
-                            updater::CURRENT_VERSION
-                        ));
+                        self.update_status =
+                            Some(format!("Up to date ({})", updater::CURRENT_VERSION));
                     }
                     Err(e) => {
                         self.update_status = Some(e);
@@ -447,6 +493,7 @@ impl BrewLinuxApp {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
         let sidebar = self.view_sidebar();
         let main_content = match self.tab {
             SidebarTab::Dashboard => self.view_dashboard(),
@@ -457,9 +504,13 @@ impl BrewLinuxApp {
             SidebarTab::Settings => self.view_settings(),
         };
 
-        let mut body_row = Row::new()
-            .push(sidebar)
-            .push(container(main_content).width(Length::Fill).height(Length::Fill).padding(20));
+        let mut body_row = Row::new().push(sidebar).push(
+            container(main_content)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(24)
+                .style(theme::canvas_style(dark)),
+        );
 
         if let Some(pkg) = self.resolve_selected() {
             body_row = body_row.push(self.view_detail_pane(pkg));
@@ -469,118 +520,156 @@ impl BrewLinuxApp {
     }
 
     fn view_sidebar(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
         let outdated_count = self.installed.iter().filter(|p| p.outdated).count();
         let running_count = self.jobs.iter().filter(|j| j.running).count();
 
-        let nav_btn = |tab: SidebarTab, label: String| {
-            let active = self.tab == tab;
-            button(text(label).size(14))
-                .width(Length::Fill)
-                .padding([8, 12])
-                .style(if active {
-                    button::primary
+        let brand = row![
+            svg(svg::Handle::from_memory(LOGO_SVG))
+                .width(34)
+                .height(34),
+            column![
+                row![
+                    text("IcedBrew").size(18).color(c.text_primary),
+                    container(
+                        text(format!("v{}", updater::CURRENT_VERSION))
+                            .size(10)
+                            .color(c.text_muted)
+                    )
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.bg_card_hover)),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+                text(if self.env.installed {
+                    "● Linuxbrew Ready"
                 } else {
-                    button::text
+                    "● Brew Not Found"
                 })
+                .size(11)
+                .color(if self.env.installed {
+                    c.success
+                } else {
+                    c.danger
+                }),
+            ]
+            .spacing(2),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let nav_btn = |tab: SidebarTab, label: &'static str, badge: Option<(String, Color, Color)>| {
+            let active = self.tab == tab;
+            let mut r = row![text(label).size(14)].align_y(Alignment::Center);
+            r = r.push(horizontal_space());
+            if let Some((b_text, b_fg, b_bg)) = badge {
+                r = r.push(
+                    container(text(b_text).size(11).color(b_fg))
+                        .padding([2, 7])
+                        .style(theme::badge_style(b_bg)),
+                );
+            }
+            button(r)
+                .width(Length::Fill)
+                .padding([9, 12])
+                .style(theme::nav_button_style(dark, active))
                 .on_press(Message::SelectTab(tab))
         };
 
+        let updates_badge = if outdated_count > 0 {
+            Some((outdated_count.to_string(), c.warning, c.warning_soft))
+        } else {
+            None
+        };
+
+        let activity_badge = if running_count > 0 {
+            Some((format!("{running_count} live"), c.accent, c.accent_soft))
+        } else {
+            None
+        };
+
+        let library_badge = Some((
+            self.installed.len().to_string(),
+            c.text_muted,
+            c.bg_card_hover,
+        ));
+
         let mut col = Column::new()
             .spacing(6)
-            .padding(14)
-            .width(Length::Fixed(210.0))
-            .push(text("IcedBrew").size(20))
-            .push(
-                text(if self.env.installed {
-                    "Linuxbrew Ready"
-                } else {
-                    "Brew Not Found"
-                })
-                .size(12)
-                .color(if self.env.installed {
-                    Color::from_rgb(0.3, 0.85, 0.5)
-                } else {
-                    Color::from_rgb(0.95, 0.45, 0.45)
-                }),
-            )
+            .padding(16)
+            .width(Length::Fixed(236.0))
+            .push(brand)
             .push(horizontal_rule(1))
-            .push(nav_btn(SidebarTab::Dashboard, "Dashboard".into()))
-            .push(nav_btn(SidebarTab::Discover, "Discover (Linux)".into()))
-            .push(nav_btn(
-                SidebarTab::Library,
-                format!("Library ({})", self.installed.len()),
-            ))
-            .push(nav_btn(
-                SidebarTab::Updates,
-                if outdated_count > 0 {
-                    format!("Updates ({outdated_count})")
-                } else {
-                    "Updates".into()
-                },
-            ))
-            .push(nav_btn(
-                SidebarTab::Activity,
-                if running_count > 0 {
-                    format!("Activity ({running_count} running)")
-                } else {
-                    "Activity".into()
-                },
-            ))
-            .push(nav_btn(SidebarTab::Settings, "Settings".into()))
-            .push(iced::widget::vertical_space());
+            .push(nav_btn(SidebarTab::Dashboard, "Dashboard", None))
+            .push(nav_btn(SidebarTab::Discover, "Discover", None))
+            .push(nav_btn(SidebarTab::Library, "Library", library_badge))
+            .push(nav_btn(SidebarTab::Updates, "Updates", updates_badge))
+            .push(nav_btn(SidebarTab::Activity, "Activity", activity_badge))
+            .push(nav_btn(SidebarTab::Settings, "Settings", None))
+            .push(vertical_space());
 
         if let Some(info) = &self.available_update {
             let mut upd_col = column![
-                text(format!("Update available: {}", info.version))
+                text(format!("Update {} ready", info.version))
                     .size(12)
-                    .color(Color::from_rgb(0.3, 0.85, 0.5)),
+                    .color(c.success),
             ]
             .spacing(6);
 
             if self.update_ready_to_restart {
                 upd_col = upd_col.push(
                     button(text("Restart to Update").size(12))
-                        .style(button::primary)
+                        .style(theme::accent_button_style(dark))
                         .width(Length::Fill)
                         .on_press(Message::RestartApp),
                 );
             } else if self.updating_app {
-                upd_col = upd_col.push(text("Downloading update...").size(11));
+                upd_col = upd_col.push(text("Downloading...").size(11).color(c.text_muted));
             } else {
                 if self.appimage_path.is_some() && info.asset_url.is_some() {
                     upd_col = upd_col.push(
                         button(text("Update AppImage").size(12))
-                            .style(button::primary)
+                            .style(theme::accent_button_style(dark))
                             .width(Length::Fill)
                             .on_press(Message::ApplyAppUpdate),
                     );
                 }
                 upd_col = upd_col.push(
                     button(text("View Release").size(12))
-                        .style(button::secondary)
+                        .style(theme::secondary_button_style(dark))
                         .width(Length::Fill)
                         .on_press(Message::OpenUrl(info.release_url.clone())),
                 );
             }
 
-            col = col.push(container(upd_col).padding(8).style(theme::card_style));
+            col = col.push(
+                container(upd_col)
+                    .padding(10)
+                    .width(Length::Fill)
+                    .style(theme::card_style(dark)),
+            );
         }
 
         if let Some(banner) = &self.status_banner {
             col = col.push(
-                container(text(banner).size(11))
-                    .padding(8)
-                    .style(theme::card_style),
+                container(text(banner).size(11).color(c.text_muted))
+                    .padding(10)
+                    .width(Length::Fill)
+                    .style(theme::card_style(dark)),
             );
         }
 
         container(col)
             .height(Length::Fill)
-            .style(theme::sidebar_style)
+            .style(theme::sidebar_style(dark))
             .into()
     }
 
     fn view_dashboard(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
         let installed_formulae = self
             .installed
             .iter()
@@ -604,114 +693,231 @@ impl BrewLinuxApp {
             (0, 0, 0, 0)
         };
 
-        let stat_card = |title: &'static str, value: String, subtitle: String| {
+        let stat_card = |title: &'static str, value: String, subtitle: String, accent: Color| {
             container(
                 column![
-                    text(title).size(13),
-                    text(value).size(26),
-                    text(subtitle).size(11),
+                    row![
+                        text(title).size(12).color(c.text_muted),
+                        horizontal_space(),
+                        container(text(" ").size(8))
+                            .width(8)
+                            .height(8)
+                            .style(theme::badge_style(accent)),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(value).size(28).color(c.text_primary),
+                    text(subtitle).size(11).color(c.text_muted),
                 ]
-                .spacing(4),
+                .spacing(6),
             )
             .padding(16)
             .width(Length::Fill)
-            .style(theme::card_style)
+            .style(theme::card_style(dark))
         };
+
+        let header = row![
+            column![
+                text("Dashboard").size(26).color(c.text_primary),
+                text("Manage Linux-compatible Homebrew formulae and casks")
+                    .size(13)
+                    .color(c.text_muted),
+            ]
+            .spacing(4),
+            horizontal_space(),
+            row![
+                button(text("Update Brew").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RunBrewUpdate),
+                button(text("Upgrade All").size(13))
+                    .style(theme::accent_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RunUpgradeAll),
+                button(text("Doctor").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RunDoctor),
+                button(text("Cleanup").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RunCleanup),
+            ]
+            .spacing(8),
+        ]
+        .align_y(Alignment::Center);
+
+        let stats_row = row![
+            stat_card(
+                "Installed Formulae",
+                installed_formulae.to_string(),
+                "CLI packages".into(),
+                c.formula,
+            ),
+            stat_card(
+                "Installed Casks",
+                installed_casks.to_string(),
+                "Linux casks".into(),
+                c.cask,
+            ),
+            stat_card(
+                "Updates Ready",
+                outdated_count.to_string(),
+                if outdated_count > 0 {
+                    "Click Updates tab".into()
+                } else {
+                    "Everything current".into()
+                },
+                if outdated_count > 0 {
+                    c.warning
+                } else {
+                    c.success
+                },
+            ),
+            stat_card(
+                "Linux Catalog",
+                format!("{}", linux_f + linux_c),
+                format!(
+                    "{linux_f}/{total_f} formulae • {linux_c}/{total_c} casks"
+                ),
+                c.accent,
+            ),
+        ]
+        .spacing(14);
+
+        // Linux Casks Spotlight
+        let mut cask_cards = Column::new().spacing(8);
+        if let Some(cat) = &self.catalog {
+            let installed_keys: HashSet<(String, PackageKind)> = self
+                .installed
+                .iter()
+                .map(|p| (p.name.clone(), p.kind))
+                .collect();
+
+            let linux_casks: Vec<&Package> = cat
+                .packages
+                .iter()
+                .filter(|p| p.kind == PackageKind::Cask && !p.deprecated && !p.disabled)
+                .take(8)
+                .collect();
+
+            for pkg in linux_casks {
+                let is_inst = installed_keys.contains(&(pkg.name.clone(), pkg.kind));
+                cask_cards = cask_cards.push(self.view_package_row(pkg, is_inst));
+            }
+        }
 
         let env_card = container(
             column![
-                text("Homebrew Environment").size(16),
-                text(format!(
-                    "Version: {}",
-                    self.env.version.as_deref().unwrap_or("Not detected")
-                ))
-                .size(13),
-                text(format!(
-                    "Prefix: {}",
-                    self.env.prefix.as_deref().unwrap_or("-")
-                ))
-                .size(13),
-                text(format!(
-                    "Binary: {}",
-                    self.env.path_used.as_deref().unwrap_or("Not found")
-                ))
-                .size(13),
+                text("Homebrew Environment").size(15).color(c.text_primary),
+                row![
+                    column![
+                        text("Version").size(11).color(c.text_muted),
+                        text(self.env.version.as_deref().unwrap_or("Not detected"))
+                            .size(13)
+                            .color(c.text_primary),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    column![
+                        text("Prefix").size(11).color(c.text_muted),
+                        text(self.env.prefix.as_deref().unwrap_or("-"))
+                            .size(13)
+                            .color(c.text_primary),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    column![
+                        text("Binary Path").size(11).color(c.text_muted),
+                        text(self.env.path_used.as_deref().unwrap_or("Not found"))
+                            .size(13)
+                            .color(c.text_primary),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                ]
+                .spacing(16),
             ]
-            .spacing(6),
+            .spacing(10),
         )
         .padding(16)
         .width(Length::Fill)
-        .style(theme::card_style);
-
-        let actions_row = row![
-            button("Update Homebrew").on_press(Message::RunBrewUpdate),
-            button("Upgrade All").on_press(Message::RunUpgradeAll),
-            button("Brew Doctor").on_press(Message::RunDoctor),
-            button("Cleanup Cache").on_press(Message::RunCleanup),
-            button("Refresh Installed").on_press(Message::RefreshInstalled),
-        ]
-        .spacing(10);
+        .style(theme::card_style(dark));
 
         scrollable(
             column![
-                text("Dashboard").size(24),
-                row![
-                    stat_card(
-                        "Installed Formulae",
-                        installed_formulae.to_string(),
-                        "Local CLI packages".into()
-                    ),
-                    stat_card(
-                        "Installed Casks",
-                        installed_casks.to_string(),
-                        "Local Linux casks".into()
-                    ),
-                    stat_card(
-                        "Outdated",
-                        outdated_count.to_string(),
-                        "Ready to upgrade".into()
-                    ),
-                ]
-                .spacing(12),
-                row![
-                    stat_card(
-                        "Linux Formulae Catalog",
-                        linux_f.to_string(),
-                        format!("Filtered from {total_f} total")
-                    ),
-                    stat_card(
-                        "Linux Casks Catalog",
-                        linux_c.to_string(),
-                        format!("Filtered from {total_c} total")
-                    ),
-                ]
-                .spacing(12),
+                header,
+                stats_row,
                 env_card,
-                text("Quick Actions").size(16),
-                actions_row,
+                row![
+                    text("Linux Casks Spotlight").size(17).color(c.text_primary),
+                    horizontal_space(),
+                    button(text("Browse All Casks →").size(12))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([6, 12])
+                        .on_press(Message::BrowseLinuxCasks)
+                ]
+                .align_y(Alignment::Center),
+                cask_cards,
             ]
-            .spacing(16),
+            .spacing(18),
         )
         .into()
     }
 
     fn view_discover(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
+        let (all_cnt, f_cnt, c_cnt) = if let Some(cat) = &self.catalog {
+            (
+                cat.linux_formula_count + cat.linux_cask_count,
+                cat.linux_formula_count,
+                cat.linux_cask_count,
+            )
+        } else {
+            (0, 0, 0)
+        };
+
+        let kind_tabs = row![
+            button(text(format!("All ({all_cnt})")).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(dark, self.kind_filter == KindFilter::All))
+                .on_press(Message::KindFilterChanged(KindFilter::All)),
+            button(text(format!("Formulae ({f_cnt})")).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.kind_filter == KindFilter::Formulae
+                ))
+                .on_press(Message::KindFilterChanged(KindFilter::Formulae)),
+            button(text(format!("Casks ({c_cnt})")).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(dark, self.kind_filter == KindFilter::Casks))
+                .on_press(Message::KindFilterChanged(KindFilter::Casks)),
+        ]
+        .spacing(6);
+
         let mut header = column![
             row![
-                text("Discover Linux Packages").size(24),
+                column![
+                    text("Discover Linux Packages").size(26).color(c.text_primary),
+                    text("Only formulae with Linux bottles and Linux-compatible casks are shown")
+                        .size(12)
+                        .color(c.text_muted),
+                ]
+                .spacing(3),
                 horizontal_space(),
-                button("Refresh Catalog").on_press(Message::RefreshCatalog),
+                button(text("Refresh Catalog").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RefreshCatalog),
             ]
             .align_y(Alignment::Center),
             row![
                 text_input("Search Linux formulae & casks...", &self.search_query)
                     .on_input(Message::SearchChanged)
+                    .padding(10)
                     .width(Length::Fill),
-                pick_list(
-                    [KindFilter::All, KindFilter::Formulae, KindFilter::Casks],
-                    Some(self.kind_filter),
-                    Message::KindFilterChanged,
-                ),
                 pick_list(
                     [
                         LinuxArchFilter::Auto,
@@ -721,21 +927,29 @@ impl BrewLinuxApp {
                     ],
                     Some(self.arch_filter),
                     Message::ArchFilterChanged,
-                ),
-                checkbox("Hide deprecated", self.hide_deprecated)
-                    .on_toggle(Message::ToggleHideDeprecated),
+                )
+                .padding(10),
             ]
             .spacing(10)
+            .align_y(Alignment::Center),
+            row![
+                kind_tabs,
+                horizontal_space(),
+                checkbox("Hide deprecated/disabled", self.hide_deprecated)
+                    .on_toggle(Message::ToggleHideDeprecated),
+            ]
             .align_y(Alignment::Center),
         ]
         .spacing(12);
 
         if self.catalog_loading {
-            return header.push(text("Loading Linux catalog...").size(15)).into();
+            return header
+                .push(text("Loading Linux catalog...").size(15).color(c.text_muted))
+                .into();
         }
         if let Some(err) = &self.catalog_error {
             return header
-                .push(text(format!("Catalog error: {err}")).color(Color::from_rgb(0.95, 0.4, 0.4)))
+                .push(text(format!("Catalog error: {err}")).color(c.danger))
                 .into();
         }
         let Some(cat) = &self.catalog else {
@@ -772,14 +986,15 @@ impl BrewLinuxApp {
         let total_matches = filtered.len();
         header = header.push(
             text(format!(
-                "Showing {} of {} Linux-compatible packages",
+                "Showing {} of {} matching Linux packages",
                 total_matches.min(self.discover_limit),
                 total_matches
             ))
-            .size(12),
+            .size(12)
+            .color(c.text_muted),
         );
 
-        let mut list_col = Column::new().spacing(6);
+        let mut list_col = Column::new().spacing(8);
         for pkg in filtered.iter().take(self.discover_limit) {
             let is_inst = installed_keys.contains(&(pkg.name.clone(), pkg.kind));
             list_col = list_col.push(self.view_package_row(pkg, is_inst));
@@ -788,9 +1003,11 @@ impl BrewLinuxApp {
         if total_matches > self.discover_limit {
             list_col = list_col.push(
                 button(text(format!(
-                    "Show more (+{} remaining)",
+                    "Load more (+{} remaining)",
                     total_matches - self.discover_limit
                 )))
+                .style(theme::secondary_button_style(dark))
+                .padding([10, 16])
                 .on_press(Message::ShowMoreDiscover),
             );
         }
@@ -801,11 +1018,19 @@ impl BrewLinuxApp {
     }
 
     fn view_library(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
         let q = self.search_query.trim().to_lowercase();
+
         let filtered: Vec<&Package> = self
             .installed
             .iter()
             .filter(|p| self.kind_filter.matches(p.kind))
+            .filter(|p| match self.library_scope {
+                LibraryScope::All => true,
+                LibraryScope::Requested => p.installed_on_request,
+                LibraryScope::Dependencies => p.installed_as_dependency,
+            })
             .filter(|p| {
                 if q.is_empty() {
                     true
@@ -819,44 +1044,92 @@ impl BrewLinuxApp {
             })
             .collect();
 
+        let scope_tabs = row![
+            button(text(LibraryScope::All.label()).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.library_scope == LibraryScope::All
+                ))
+                .on_press(Message::LibraryScopeChanged(LibraryScope::All)),
+            button(text(LibraryScope::Requested.label()).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.library_scope == LibraryScope::Requested
+                ))
+                .on_press(Message::LibraryScopeChanged(LibraryScope::Requested)),
+            button(text(LibraryScope::Dependencies.label()).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.library_scope == LibraryScope::Dependencies
+                ))
+                .on_press(Message::LibraryScopeChanged(LibraryScope::Dependencies)),
+        ]
+        .spacing(6);
+
         let header = column![
             row![
-                text("Installed Library").size(24),
+                column![
+                    text("Installed Library").size(26).color(c.text_primary),
+                    text(format!("{} packages installed locally", self.installed.len()))
+                        .size(12)
+                        .color(c.text_muted),
+                ]
+                .spacing(3),
                 horizontal_space(),
-                button("Refresh").on_press(Message::RefreshInstalled),
+                button(text("Refresh").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RefreshInstalled),
             ]
             .align_y(Alignment::Center),
             row![
                 text_input("Filter installed packages...", &self.search_query)
                     .on_input(Message::SearchChanged)
+                    .padding(10)
                     .width(Length::Fill),
                 pick_list(
                     [KindFilter::All, KindFilter::Formulae, KindFilter::Casks],
                     Some(self.kind_filter),
                     Message::KindFilterChanged,
-                ),
+                )
+                .padding(10),
             ]
             .spacing(10),
+            scope_tabs,
         ]
         .spacing(12);
 
         if self.installed_loading {
-            return column![header, text("Querying `brew info --json=v2 --installed`...")]
-                .spacing(12)
-                .into();
-        }
-        if let Some(err) = &self.installed_error {
             return column![
                 header,
-                text(format!("Error: {err}")).color(Color::from_rgb(0.95, 0.4, 0.4))
+                text("Querying `brew info --json=v2 --installed`...")
+                    .size(14)
+                    .color(c.text_muted)
             ]
             .spacing(12)
             .into();
         }
+        if let Some(err) = &self.installed_error {
+            return column![header, text(format!("Error: {err}")).color(c.danger)]
+                .spacing(12)
+                .into();
+        }
 
-        let mut list_col = Column::new().spacing(6);
-        for pkg in filtered {
-            list_col = list_col.push(self.view_package_row(pkg, true));
+        let mut list_col = Column::new().spacing(8);
+        if filtered.is_empty() {
+            list_col = list_col.push(
+                container(text("No installed packages match this filter.").color(c.text_muted))
+                    .padding(20)
+                    .width(Length::Fill)
+                    .style(theme::card_style(dark)),
+            );
+        } else {
+            for pkg in filtered {
+                list_col = list_col.push(self.view_package_row(pkg, true));
+            }
         }
 
         column![header, scrollable(list_col).height(Length::Fill)]
@@ -865,47 +1138,73 @@ impl BrewLinuxApp {
     }
 
     fn view_updates(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
         let outdated: Vec<&Package> = self.installed.iter().filter(|p| p.outdated).collect();
 
         let header = row![
-            text(format!("Available Updates ({})", outdated.len())).size(24),
+            column![
+                text(format!("Available Updates ({})", outdated.len()))
+                    .size(26)
+                    .color(c.text_primary),
+                text("Upgrade outdated formulae and casks")
+                    .size(12)
+                    .color(c.text_muted),
+            ]
+            .spacing(3),
             horizontal_space(),
             checkbox("Greedy (casks)", self.greedy_upgrade)
                 .on_toggle(Message::ToggleGreedyUpgrade),
-            button("Check Updates (brew update)").on_press(Message::RunBrewUpdate),
-            button("Upgrade All").on_press(Message::RunUpgradeAll),
+            button(text("Check Updates").size(13))
+                .style(theme::secondary_button_style(dark))
+                .padding([8, 14])
+                .on_press(Message::RunBrewUpdate),
+            button(text("Upgrade All").size(13))
+                .style(theme::accent_button_style(dark))
+                .padding([8, 14])
+                .on_press(Message::RunUpgradeAll),
         ]
         .spacing(10)
         .align_y(Alignment::Center);
 
         let mut list_col = Column::new().spacing(8);
         if outdated.is_empty() {
-            list_col = list_col.push(text("All installed packages are up to date!").size(15));
+            list_col = list_col.push(
+                container(
+                    text("All installed packages are up to date!")
+                        .size(15)
+                        .color(c.success),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+            );
         } else {
             for pkg in outdated {
                 list_col = list_col.push(
                     container(
                         row![
                             column![
-                                text(&pkg.display_name).size(15),
+                                text(&pkg.display_name).size(15).color(c.text_primary),
                                 text(format!(
-                                    "{} -> {}",
+                                    "{}  →  {}",
                                     pkg.installed_version.as_deref().unwrap_or("?"),
                                     pkg.stable_version.as_deref().unwrap_or("latest")
                                 ))
-                                .size(12),
+                                .size(12)
+                                .color(c.warning),
                             ]
-                            .spacing(2)
+                            .spacing(4)
                             .width(Length::Fill),
-                            button("Upgrade").on_press(Message::UpgradePackage(
-                                pkg.name.clone(),
-                                pkg.kind
-                            )),
+                            button(text("Upgrade").size(12))
+                                .style(theme::accent_button_style(dark))
+                                .padding([6, 14])
+                                .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
                         ]
                         .align_y(Alignment::Center),
                     )
-                    .padding(12)
-                    .style(theme::card_style),
+                    .padding(14)
+                    .style(theme::card_style(dark)),
                 );
             }
         }
@@ -916,45 +1215,96 @@ impl BrewLinuxApp {
     }
 
     fn view_activity(&self) -> Element<'_, Message> {
-        let header = text("Activity & Live Brew Output").size(24);
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
+        let header = row![
+            column![
+                text("Activity Console").size(26).color(c.text_primary),
+                text("Live streaming output from Homebrew commands")
+                    .size(12)
+                    .color(c.text_muted),
+            ]
+            .spacing(3),
+            horizontal_space(),
+            button(text("Clear Completed").size(12))
+                .style(theme::secondary_button_style(dark))
+                .padding([7, 12])
+                .on_press(Message::ClearCompletedJobs),
+        ]
+        .align_y(Alignment::Center);
+
         let mut col = Column::new().spacing(12);
 
         if self.jobs.is_empty() {
-            col = col.push(text("No brew jobs run yet in this session.").size(14));
+            col = col.push(
+                container(
+                    text("No brew jobs run yet in this session.")
+                        .size(14)
+                        .color(c.text_muted),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+            );
         } else {
             for job in &self.jobs {
-                let status_str = if job.running {
-                    "Running...".to_string()
+                let (status_str, s_fg, s_bg) = if job.running {
+                    ("Running...".to_string(), c.accent, c.accent_soft)
+                } else if job.exit_code == Some(0) {
+                    ("Success".to_string(), c.success, c.success_soft)
                 } else {
-                    format!("Exit {}", job.exit_code.unwrap_or(-1))
+                    (
+                        format!("Exit {}", job.exit_code.unwrap_or(-1)),
+                        c.danger,
+                        c.danger_soft,
+                    )
                 };
                 let log_text = job.lines.join("\n");
                 col = col.push(
                     container(
                         column![
                             row![
-                                text(format!("#{}  {}", job.id, job.command)).size(14),
+                                text(format!("#{}  {}", job.id, job.command))
+                                    .size(14)
+                                    .font(Font::MONOSPACE)
+                                    .color(c.text_primary),
                                 horizontal_space(),
-                                text(format!("{} • {}", job.started_at, status_str)).size(12),
-                            ],
-                            horizontal_rule(1),
-                            text(log_text).size(12),
+                                text(&job.started_at).size(12).color(c.text_muted),
+                                container(text(status_str).size(11).color(s_fg))
+                                    .padding([2, 8])
+                                    .style(theme::badge_style(s_bg)),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            container(
+                                text(log_text)
+                                    .size(12)
+                                    .font(Font::MONOSPACE)
+                                    .color(Color::from_rgb8(226, 232, 240))
+                            )
+                            .padding(12)
+                            .width(Length::Fill)
+                            .style(theme::terminal_style(dark)),
                         ]
-                        .spacing(8),
+                        .spacing(10),
                     )
-                    .padding(12)
+                    .padding(14)
                     .width(Length::Fill)
-                    .style(theme::card_style),
+                    .style(theme::card_style(dark)),
                 );
             }
         }
 
         column![header, scrollable(col).height(Length::Fill)]
-            .spacing(12)
+            .spacing(14)
             .into()
     }
 
     fn view_settings(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
         let catalog_info = if let Some(cat) = &self.catalog {
             format!(
                 "Source: {} | Snapshot: {} | {} Linux formulae, {} Linux casks",
@@ -974,89 +1324,109 @@ impl BrewLinuxApp {
 
         let mut upd_actions = Row::new().spacing(10);
         if self.checking_update {
-            upd_actions = upd_actions.push(text("Checking...").size(13));
+            upd_actions = upd_actions.push(text("Checking...").size(13).color(c.text_muted));
         } else {
-            upd_actions = upd_actions
-                .push(button("Check for Updates").on_press(Message::CheckForUpdate));
+            upd_actions = upd_actions.push(
+                button(text("Check for Updates").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::CheckForUpdate),
+            );
         }
         if self.update_ready_to_restart {
             upd_actions = upd_actions.push(
-                button("Restart to Update")
-                    .style(button::primary)
+                button(text("Restart to Update").size(13))
+                    .style(theme::accent_button_style(dark))
+                    .padding([8, 14])
                     .on_press(Message::RestartApp),
             );
         } else if let Some(info) = &self.available_update {
             if !self.updating_app && self.appimage_path.is_some() && info.asset_url.is_some() {
                 upd_actions = upd_actions.push(
-                    button(text(format!("Update to {}", info.version)))
-                        .style(button::primary)
+                    button(text(format!("Update to {}", info.version)).size(13))
+                        .style(theme::accent_button_style(dark))
+                        .padding([8, 14])
                         .on_press(Message::ApplyAppUpdate),
                 );
             }
             upd_actions = upd_actions.push(
-                button("View Release").on_press(Message::OpenUrl(info.release_url.clone())),
+                button(text("View Release").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::OpenUrl(info.release_url.clone())),
             );
         }
 
         scrollable(
             column![
-                text("Settings").size(24),
+                text("Settings").size(26).color(c.text_primary),
                 container(
                     column![
-                        text("App Updates").size(16),
-                        text(format!("Current version: {}", updater::CURRENT_VERSION)).size(13),
-                        text(appimage_mode).size(12),
+                        text("App Updates").size(16).color(c.text_primary),
+                        text(format!("Current version: {}", updater::CURRENT_VERSION))
+                            .size(13)
+                            .color(c.text_primary),
+                        text(appimage_mode).size(12).color(c.text_muted),
                         text(
                             self.update_status
                                 .as_deref()
                                 .unwrap_or("Checks GitHub Releases for newer X.X.X versions")
                         )
-                        .size(12),
+                        .size(12)
+                        .color(c.text_muted),
                         upd_actions,
                     ]
                     .spacing(8)
                 )
-                .padding(14)
+                .padding(16)
                 .width(Length::Fill)
-                .style(theme::card_style),
+                .style(theme::card_style(dark)),
                 container(
                     column![
-                        text("Appearance").size(16),
+                        text("Appearance").size(16).color(c.text_primary),
                         checkbox("Dark Mode", self.dark_mode).on_toggle(Message::ToggleDarkMode),
                     ]
                     .spacing(8)
                 )
-                .padding(14)
+                .padding(16)
                 .width(Length::Fill)
-                .style(theme::card_style),
+                .style(theme::card_style(dark)),
                 container(
                     column![
-                        text("Linux Catalog").size(16),
-                        text(catalog_info).size(13),
-                        button("Refresh Catalog from formulae.brew.sh")
+                        text("Linux Catalog").size(16).color(c.text_primary),
+                        text(catalog_info).size(13).color(c.text_muted),
+                        button(text("Refresh Catalog from formulae.brew.sh").size(13))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([8, 14])
                             .on_press(Message::RefreshCatalog),
                     ]
                     .spacing(8)
                 )
-                .padding(14)
+                .padding(16)
                 .width(Length::Fill)
-                .style(theme::card_style),
+                .style(theme::card_style(dark)),
                 container(
                     column![
-                        text("Custom Brew Binary Path (Optional)").size(16),
+                        text("Custom Brew Binary Path (Optional)")
+                            .size(16)
+                            .color(c.text_primary),
                         row![
                             text_input("/home/linuxbrew/.linuxbrew/bin/brew", &self.custom_brew_path)
                                 .on_input(Message::CustomBrewPathChanged)
+                                .padding(10)
                                 .width(Length::Fill),
-                            button("Apply").on_press(Message::ApplyCustomBrewPath),
+                            button(text("Apply").size(13))
+                                .style(theme::accent_button_style(dark))
+                                .padding([10, 16])
+                                .on_press(Message::ApplyCustomBrewPath),
                         ]
                         .spacing(10),
                     ]
                     .spacing(8)
                 )
-                .padding(14)
+                .padding(16)
                 .width(Length::Fill)
-                .style(theme::card_style),
+                .style(theme::card_style(dark)),
             ]
             .spacing(14),
         )
@@ -1064,41 +1434,69 @@ impl BrewLinuxApp {
     }
 
     fn view_package_row<'a>(&self, pkg: &'a Package, is_installed: bool) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
         let is_selected = self
             .selected_package
             .as_ref()
             .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
             .unwrap_or(false);
 
-        let kind_badge = container(text(pkg.kind.label()).size(11))
-            .padding([2, 6])
-            .style(theme::badge_style(if pkg.kind == PackageKind::Cask {
-                Color::from_rgba(0.55, 0.35, 0.9, 0.25)
-            } else {
-                Color::from_rgba(0.25, 0.6, 0.95, 0.25)
-            }));
+        let (glyph, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            ("C", c.cask, c.cask_soft)
+        } else {
+            ("F", c.formula, c.formula_soft)
+        };
 
-        let mut badges = row![kind_badge].spacing(6);
+        let icon_box = container(text(glyph).size(14).color(kind_fg))
+            .width(34)
+            .height(34)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .style(theme::badge_style(kind_bg));
+
+        let mut badges = row![
+            container(text(pkg.kind.label()).size(11).color(kind_fg))
+                .padding([2, 7])
+                .style(theme::badge_style(kind_bg))
+        ]
+        .spacing(6);
 
         if is_installed {
             badges = badges.push(
-                container(text("Installed").size(11))
-                    .padding([2, 6])
-                    .style(theme::badge_style(Color::from_rgba(0.2, 0.75, 0.45, 0.25))),
+                container(text("Installed").size(11).color(c.success))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.success_soft)),
             );
         }
         if pkg.outdated {
             badges = badges.push(
-                container(text("Outdated").size(11))
-                    .padding([2, 6])
-                    .style(theme::badge_style(Color::from_rgba(0.95, 0.65, 0.2, 0.25))),
+                container(text("Outdated").size(11).color(c.warning))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.warning_soft)),
             );
         }
         if pkg.pinned {
             badges = badges.push(
-                container(text("Pinned").size(11))
-                    .padding([2, 6])
-                    .style(theme::badge_style(Color::from_rgba(0.6, 0.6, 0.6, 0.25))),
+                container(text("Pinned").size(11).color(c.text_muted))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        }
+        if pkg.deprecated || pkg.disabled {
+            badges = badges.push(
+                container(
+                    text(if pkg.disabled {
+                        "Disabled"
+                    } else {
+                        "Deprecated"
+                    })
+                    .size(11)
+                    .color(c.danger),
+                )
+                .padding([2, 7])
+                .style(theme::badge_style(c.danger_soft)),
             );
         }
 
@@ -1109,29 +1507,50 @@ impl BrewLinuxApp {
             .or(pkg.stable_version.as_deref())
             .unwrap_or("");
 
+        let mut right_col = row![
+            container(text(version).size(11).color(c.text_muted))
+                .padding([3, 8])
+                .style(theme::badge_style(c.bg_card_hover)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if pkg.outdated {
+            right_col = right_col.push(
+                button(text("Upgrade").size(11))
+                    .style(theme::accent_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+            );
+        } else if !is_installed {
+            right_col = right_col.push(
+                button(text("Install").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::InstallPackage(pkg.name.clone(), pkg.kind)),
+            );
+        }
+
         let content = row![
+            icon_box,
             column![
-                row![text(&pkg.display_name).size(15), badges]
+                row![text(&pkg.display_name).size(15).color(c.text_primary), badges]
                     .spacing(8)
                     .align_y(Alignment::Center),
-                text(desc).size(12),
+                text(desc).size(12).color(c.text_muted),
             ]
             .spacing(4)
             .width(Length::Fill),
-            text(version).size(12),
+            right_col,
         ]
         .align_y(Alignment::Center)
         .spacing(12);
 
         button(
             container(content)
-                .padding([10, 12])
+                .padding([12, 14])
                 .width(Length::Fill)
-                .style(if is_selected {
-                    theme::selected_row_style
-                } else {
-                    theme::row_style
-                }),
+                .style(theme::row_card_style(dark, is_selected)),
         )
         .padding(0)
         .width(Length::Fill)
@@ -1141,6 +1560,9 @@ impl BrewLinuxApp {
     }
 
     fn view_detail_pane(&self, pkg: Package) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
         let installed = self
             .installed_map()
             .get(&(pkg.name.clone(), pkg.kind))
@@ -1154,91 +1576,180 @@ impl BrewLinuxApp {
         if is_installed {
             if is_outdated {
                 actions = actions.push(
-                    button("Upgrade")
-                        .style(button::primary)
+                    button(text("Upgrade").size(13))
+                        .style(theme::accent_button_style(dark))
+                        .padding([8, 14])
                         .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
                 );
             }
             if pkg.kind == PackageKind::Formula {
                 actions = actions.push(
-                    button(if is_pinned { "Unpin" } else { "Pin" }).on_press(
-                        Message::PinPackage(pkg.name.clone(), pkg.kind, !is_pinned),
-                    ),
+                    button(text(if is_pinned { "Unpin" } else { "Pin" }).size(13))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([8, 14])
+                        .on_press(Message::PinPackage(
+                            pkg.name.clone(),
+                            pkg.kind,
+                            !is_pinned,
+                        )),
                 );
             }
             actions = actions.push(
-                button("Uninstall")
+                button(text("Uninstall").size(13))
                     .style(button::danger)
+                    .padding([8, 14])
                     .on_press(Message::UninstallPackage(pkg.name.clone(), pkg.kind)),
             );
         } else {
             actions = actions.push(
-                button("Install")
-                    .style(button::primary)
+                button(text("Install").size(13))
+                    .style(theme::accent_button_style(dark))
+                    .padding([8, 14])
                     .on_press(Message::InstallPackage(pkg.name.clone(), pkg.kind)),
             );
         }
 
+        if let Some(hp) = &pkg.homepage {
+            actions = actions.push(
+                button(text("Homepage").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 12])
+                    .on_press(Message::OpenUrl(hp.clone())),
+            );
+        }
+
+        let (kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            (c.cask, c.cask_soft)
+        } else {
+            (c.formula, c.formula_soft)
+        };
+
+        let mut arch_row = Row::new().spacing(6);
+        if pkg.linux_arches.is_empty() {
+            arch_row = arch_row.push(
+                container(text("local").size(11).color(c.text_muted))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        } else {
+            for a in &pkg.linux_arches {
+                arch_row = arch_row.push(
+                    container(text(a.clone()).size(11).color(c.formula))
+                        .padding([2, 7])
+                        .style(theme::badge_style(c.formula_soft)),
+                );
+            }
+        }
+
         let mut col = Column::new()
-            .spacing(10)
+            .spacing(12)
             .push(
                 row![
-                    text(pkg.display_name.clone()).size(20),
+                    column![
+                        text(pkg.display_name.clone()).size(20).color(c.text_primary),
+                        row![
+                            container(text(pkg.kind.label()).size(11).color(kind_fg))
+                                .padding([2, 7])
+                                .style(theme::badge_style(kind_bg)),
+                            text(pkg.tap.clone()).size(12).color(c.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(4),
                     horizontal_space(),
-                    button("Close").style(button::text).on_press(Message::CloseDetail),
+                    button(text("✕").size(14))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([4, 9])
+                        .on_press(Message::CloseDetail),
                 ]
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Start),
             )
-            .push(text(format!("{} • {}", pkg.kind.label(), pkg.tap)).size(12))
             .push(actions)
             .push(horizontal_rule(1));
 
         if let Some(desc) = &pkg.description {
-            col = col.push(text(desc.clone()).size(13));
+            col = col.push(text(desc.clone()).size(13).color(c.text_primary));
         }
 
-        col = col
-            .push(
-                text(format!(
-                    "Stable version: {}",
-                    pkg.stable_version.as_deref().unwrap_or("-")
-                ))
-                .size(12),
+        col = col.push(
+            container(
+                column![
+                    row![
+                        text("Stable").size(12).color(c.text_muted).width(Length::Fill),
+                        text(pkg.stable_version.as_deref().unwrap_or("-"))
+                            .size(12)
+                            .color(c.text_primary),
+                    ],
+                    row![
+                        text("Installed")
+                            .size(12)
+                            .color(c.text_muted)
+                            .width(Length::Fill),
+                        text(pkg.installed_version.as_deref().unwrap_or("No"))
+                            .size(12)
+                            .color(c.text_primary),
+                    ],
+                    row![
+                        text("License").size(12).color(c.text_muted).width(Length::Fill),
+                        text(pkg.license.as_deref().unwrap_or("-"))
+                            .size(12)
+                            .color(c.text_primary),
+                    ],
+                    column![
+                        text("Linux Targets").size(12).color(c.text_muted),
+                        arch_row,
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(8),
             )
-            .push(
-                text(format!(
-                    "Linux targets: {}",
-                    if pkg.linux_arches.is_empty() {
-                        "local".to_string()
-                    } else {
-                        pkg.linux_arches.join(", ")
-                    }
-                ))
-                .size(12),
-            );
+            .padding(12)
+            .width(Length::Fill)
+            .style(theme::card_style(dark)),
+        );
 
-        if let Some(lic) = &pkg.license {
-            col = col.push(text(format!("License: {lic}")).size(12));
-        }
-        if let Some(hp) = &pkg.homepage {
-            col = col.push(text(format!("Homepage: {hp}")).size(12));
-        }
         if !pkg.dependencies.is_empty() {
-            col = col.push(
-                text(format!("Dependencies: {}", pkg.dependencies.join(", "))).size(12),
+            let mut dep_col = Column::new().spacing(6);
+            dep_col = dep_col.push(
+                text(format!("Dependencies ({})", pkg.dependencies.len()))
+                    .size(13)
+                    .color(c.text_primary),
             );
+            for dep in &pkg.dependencies {
+                dep_col = dep_col.push(
+                    button(text(dep.clone()).size(12))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([4, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::SelectPackage(dep.clone(), PackageKind::Formula)),
+                );
+            }
+            col = col.push(dep_col);
         }
+
         if !pkg.conflicts_with.is_empty() {
             col = col.push(
-                text(format!("Conflicts: {}", pkg.conflicts_with.join(", "))).size(12),
+                container(
+                    column![
+                        text("Conflicts With").size(12).color(c.danger),
+                        text(pkg.conflicts_with.join(", "))
+                            .size(12)
+                            .color(c.text_muted),
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
             );
         }
 
         container(scrollable(col))
-            .width(Length::Fixed(340.0))
+            .width(Length::Fixed(360.0))
             .height(Length::Fill)
-            .padding(16)
-            .style(theme::sidebar_style)
+            .padding(18)
+            .style(theme::sidebar_style(dark))
             .into()
     }
 }
