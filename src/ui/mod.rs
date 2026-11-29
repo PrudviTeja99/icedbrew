@@ -17,6 +17,7 @@ use crate::catalog::{self, LinuxCatalog};
 use crate::types::{
     BrewEnvironment, JobOutput, KindFilter, LinuxArchFilter, Package, PackageKind, SidebarTab,
 };
+use crate::updater::{self, UpdateInfo};
 
 const PAGE_SIZE: usize = 100;
 
@@ -48,6 +49,12 @@ pub enum Message {
     RefreshCatalog,
     CustomBrewPathChanged(String),
     ApplyCustomBrewPath,
+    CheckForUpdate,
+    UpdateCheckResult(Result<Option<UpdateInfo>, String>),
+    ApplyAppUpdate,
+    AppUpdateApplied(Result<(), String>),
+    RestartApp,
+    OpenUrl(String),
     StreamTick(StreamEvent),
     StreamReady(mpsc::UnboundedSender<StreamEvent>),
 }
@@ -74,6 +81,12 @@ pub struct BrewLinuxApp {
     next_job_id: u64,
     stream_tx: Option<mpsc::UnboundedSender<StreamEvent>>,
     status_banner: Option<String>,
+    available_update: Option<UpdateInfo>,
+    checking_update: bool,
+    updating_app: bool,
+    update_ready_to_restart: bool,
+    update_status: Option<String>,
+    appimage_path: Option<PathBuf>,
 }
 
 impl BrewLinuxApp {
@@ -100,6 +113,12 @@ impl BrewLinuxApp {
             next_job_id: 1,
             stream_tx: None,
             status_banner: None,
+            available_update: None,
+            checking_update: true,
+            updating_app: false,
+            update_ready_to_restart: false,
+            update_status: None,
+            appimage_path: updater::appimage_writable_path(),
         };
 
         let load_cat = Task::perform(
@@ -107,8 +126,9 @@ impl BrewLinuxApp {
             Message::CatalogLoaded,
         );
         let probe = Task::perform(brew::probe_environment(None), Message::EnvProbed);
+        let check_upd = Task::perform(updater::check_for_update(), Message::UpdateCheckResult);
 
-        (app, Task::batch([load_cat, probe]))
+        (app, Task::batch([load_cat, probe, check_upd]))
     }
 
     pub fn title(&self) -> String {
@@ -283,6 +303,72 @@ impl BrewLinuxApp {
                 };
                 Task::perform(brew::probe_environment(custom), Message::EnvProbed)
             }
+            Message::CheckForUpdate => {
+                self.checking_update = true;
+                self.update_status = Some("Checking GitHub Releases...".to_string());
+                Task::perform(updater::check_for_update(), Message::UpdateCheckResult)
+            }
+            Message::UpdateCheckResult(res) => {
+                self.checking_update = false;
+                match res {
+                    Ok(Some(info)) => {
+                        self.update_status = Some(format!("Update available: {}", info.version));
+                        self.available_update = Some(info);
+                    }
+                    Ok(None) => {
+                        self.available_update = None;
+                        self.update_status = Some(format!(
+                            "Up to date ({})",
+                            updater::CURRENT_VERSION
+                        ));
+                    }
+                    Err(e) => {
+                        self.update_status = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::ApplyAppUpdate => {
+                if let (Some(info), Some(target)) =
+                    (self.available_update.clone(), self.appimage_path.clone())
+                {
+                    if let Some(asset_url) = info.asset_url {
+                        self.updating_app = true;
+                        self.update_status = Some(format!("Downloading {}...", info.version));
+                        return Task::perform(
+                            updater::download_and_replace_appimage(asset_url, target),
+                            Message::AppUpdateApplied,
+                        );
+                    }
+                }
+                Task::none()
+            }
+            Message::AppUpdateApplied(res) => {
+                self.updating_app = false;
+                match res {
+                    Ok(()) => {
+                        self.update_ready_to_restart = true;
+                        self.update_status =
+                            Some("Update downloaded! Restart to apply.".to_string());
+                    }
+                    Err(e) => {
+                        self.update_status = Some(format!("Update failed: {e}"));
+                    }
+                }
+                Task::none()
+            }
+            Message::RestartApp => {
+                if let Some(target) = &self.appimage_path {
+                    if let Err(e) = updater::restart_appimage(target) {
+                        self.update_status = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::OpenUrl(url) => {
+                updater::open_url(&url);
+                Task::none()
+            }
         }
     }
 
@@ -442,6 +528,43 @@ impl BrewLinuxApp {
             ))
             .push(nav_btn(SidebarTab::Settings, "Settings".into()))
             .push(iced::widget::vertical_space());
+
+        if let Some(info) = &self.available_update {
+            let mut upd_col = column![
+                text(format!("Update available: {}", info.version))
+                    .size(12)
+                    .color(Color::from_rgb(0.3, 0.85, 0.5)),
+            ]
+            .spacing(6);
+
+            if self.update_ready_to_restart {
+                upd_col = upd_col.push(
+                    button(text("Restart to Update").size(12))
+                        .style(button::primary)
+                        .width(Length::Fill)
+                        .on_press(Message::RestartApp),
+                );
+            } else if self.updating_app {
+                upd_col = upd_col.push(text("Downloading update...").size(11));
+            } else {
+                if self.appimage_path.is_some() && info.asset_url.is_some() {
+                    upd_col = upd_col.push(
+                        button(text("Update AppImage").size(12))
+                            .style(button::primary)
+                            .width(Length::Fill)
+                            .on_press(Message::ApplyAppUpdate),
+                    );
+                }
+                upd_col = upd_col.push(
+                    button(text("View Release").size(12))
+                        .style(button::secondary)
+                        .width(Length::Fill)
+                        .on_press(Message::OpenUrl(info.release_url.clone())),
+                );
+            }
+
+            col = col.push(container(upd_col).padding(8).style(theme::card_style));
+        }
 
         if let Some(banner) = &self.status_banner {
             col = col.push(
@@ -841,48 +964,102 @@ impl BrewLinuxApp {
             "Catalog not loaded".to_string()
         };
 
-        column![
-            text("Settings").size(24),
-            container(
-                column![
-                    text("Appearance").size(16),
-                    checkbox("Dark Mode", self.dark_mode).on_toggle(Message::ToggleDarkMode),
-                ]
-                .spacing(8)
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(theme::card_style),
-            container(
-                column![
-                    text("Linux Catalog").size(16),
-                    text(catalog_info).size(13),
-                    button("Refresh Catalog from formulae.brew.sh")
-                        .on_press(Message::RefreshCatalog),
-                ]
-                .spacing(8)
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(theme::card_style),
-            container(
-                column![
-                    text("Custom Brew Binary Path (Optional)").size(16),
-                    row![
-                        text_input("/home/linuxbrew/.linuxbrew/bin/brew", &self.custom_brew_path)
-                            .on_input(Message::CustomBrewPathChanged)
-                            .width(Length::Fill),
-                        button("Apply").on_press(Message::ApplyCustomBrewPath),
+        let appimage_mode = if let Some(p) = &self.appimage_path {
+            format!("AppImage (writable): {}", p.display())
+        } else if std::env::var_os("APPIMAGE").is_some() {
+            "AppImage (read-only location — use View Release or Gear Lever)".to_string()
+        } else {
+            "Native binary (in-place AppImage update disabled)".to_string()
+        };
+
+        let mut upd_actions = Row::new().spacing(10);
+        if self.checking_update {
+            upd_actions = upd_actions.push(text("Checking...").size(13));
+        } else {
+            upd_actions = upd_actions
+                .push(button("Check for Updates").on_press(Message::CheckForUpdate));
+        }
+        if self.update_ready_to_restart {
+            upd_actions = upd_actions.push(
+                button("Restart to Update")
+                    .style(button::primary)
+                    .on_press(Message::RestartApp),
+            );
+        } else if let Some(info) = &self.available_update {
+            if !self.updating_app && self.appimage_path.is_some() && info.asset_url.is_some() {
+                upd_actions = upd_actions.push(
+                    button(format!("Update to {}", info.version))
+                        .style(button::primary)
+                        .on_press(Message::ApplyAppUpdate),
+                );
+            }
+            upd_actions = upd_actions.push(
+                button("View Release").on_press(Message::OpenUrl(info.release_url.clone())),
+            );
+        }
+
+        scrollable(
+            column![
+                text("Settings").size(24),
+                container(
+                    column![
+                        text("App Updates").size(16),
+                        text(format!("Current version: {}", updater::CURRENT_VERSION)).size(13),
+                        text(appimage_mode).size(12),
+                        text(
+                            self.update_status
+                                .as_deref()
+                                .unwrap_or("Checks GitHub Releases for newer X.X.X versions")
+                        )
+                        .size(12),
+                        upd_actions,
                     ]
-                    .spacing(10),
-                ]
-                .spacing(8)
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(theme::card_style),
-        ]
-        .spacing(14)
+                    .spacing(8)
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::card_style),
+                container(
+                    column![
+                        text("Appearance").size(16),
+                        checkbox("Dark Mode", self.dark_mode).on_toggle(Message::ToggleDarkMode),
+                    ]
+                    .spacing(8)
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::card_style),
+                container(
+                    column![
+                        text("Linux Catalog").size(16),
+                        text(catalog_info).size(13),
+                        button("Refresh Catalog from formulae.brew.sh")
+                            .on_press(Message::RefreshCatalog),
+                    ]
+                    .spacing(8)
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::card_style),
+                container(
+                    column![
+                        text("Custom Brew Binary Path (Optional)").size(16),
+                        row![
+                            text_input("/home/linuxbrew/.linuxbrew/bin/brew", &self.custom_brew_path)
+                                .on_input(Message::CustomBrewPathChanged)
+                                .width(Length::Fill),
+                            button("Apply").on_press(Message::ApplyCustomBrewPath),
+                        ]
+                        .spacing(10),
+                    ]
+                    .spacing(8)
+                )
+                .padding(14)
+                .width(Length::Fill)
+                .style(theme::card_style),
+            ]
+            .spacing(14),
+        )
         .into()
     }
 

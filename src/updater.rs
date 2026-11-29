@@ -1,0 +1,176 @@
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use serde::Deserialize;
+
+pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASES_LATEST_URL: &str =
+    "https://api.github.com/repos/PrudviTeja99/icedbrew/releases/latest";
+
+#[derive(Debug, Clone)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub release_url: String,
+    pub asset_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitHubRelease {
+    tag_name: String,
+    html_url: String,
+    #[serde(default)]
+    assets: Vec<GitHubAsset>,
+}
+
+#[derive(Deserialize)]
+struct GitHubAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
+    let clean = v.trim().strip_prefix('v').unwrap_or(v.trim());
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn is_newer(latest: &str, current: &str) -> bool {
+    match (parse_semver(latest), parse_semver(current)) {
+        (Some(l), Some(c)) => l > c,
+        _ => false,
+    }
+}
+
+/// Returns the `$APPIMAGE` path if currently running from an AppImage whose
+/// parent directory is writable (safe for in-place replacement without
+/// breaking Gear Lever or desktop shortcuts).
+pub fn appimage_writable_path() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    if !path.is_file() {
+        return None;
+    }
+    let parent = path.parent()?;
+    let probe = parent.join(".icedbrew-write-probe");
+    if std::fs::write(&probe, b"").is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        Some(path)
+    } else {
+        None
+    }
+}
+
+pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    let client = reqwest::Client::builder()
+        .user_agent(format!("icedbrew/{CURRENT_VERSION}"))
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let resp = client
+        .get(RELEASES_LATEST_URL)
+        .send()
+        .await
+        .map_err(|e| format!("Update check failed: {e}"))?;
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        // No releases published yet.
+        return Ok(None);
+    }
+
+    let release: GitHubRelease = resp
+        .error_for_status()
+        .map_err(|e| format!("GitHub API error: {e}"))?
+        .json()
+        .await
+        .map_err(|e| format!("Invalid release JSON: {e}"))?;
+
+    if !is_newer(&release.tag_name, CURRENT_VERSION) {
+        return Ok(None);
+    }
+
+    let asset_url = release
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(".AppImage") && a.name.contains("x86_64"))
+        .or_else(|| release.assets.iter().find(|a| a.name.ends_with(".AppImage")))
+        .map(|a| a.browser_download_url.clone());
+
+    Ok(Some(UpdateInfo {
+        version: release.tag_name,
+        release_url: release.html_url,
+        asset_url,
+    }))
+}
+
+pub async fn download_and_replace_appimage(
+    asset_url: String,
+    target_path: PathBuf,
+) -> Result<(), String> {
+    let parent = target_path
+        .parent()
+        .ok_or_else(|| "Invalid AppImage path".to_string())?;
+    let tmp_path = parent.join(".icedbrew-update.tmp");
+
+    let client = reqwest::Client::builder()
+        .user_agent(format!("icedbrew/{CURRENT_VERSION}"))
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    let bytes = client
+        .get(&asset_url)
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Download HTTP error: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading download: {e}"))?;
+
+    std::fs::write(&tmp_path, &bytes).map_err(|e| format!("Write temp file failed: {e}"))?;
+    std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod failed: {e}"))?;
+
+    std::fs::rename(&tmp_path, &target_path)
+        .map_err(|e| format!("Replace AppImage failed: {e}"))?;
+
+    Ok(())
+}
+
+pub fn restart_appimage(target_path: &PathBuf) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(target_path);
+    if let Some(orig) = std::env::var_os("APPIMAGE_ORIG_LD_LIBRARY_PATH") {
+        if orig.is_empty() {
+            cmd.env_remove("LD_LIBRARY_PATH");
+        } else {
+            cmd.env("LD_LIBRARY_PATH", orig);
+        }
+    }
+    cmd.spawn()
+        .map_err(|e| format!("Failed to relaunch AppImage: {e}"))?;
+    std::process::exit(0);
+}
+
+pub fn open_url(url: &str) {
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(url);
+    if std::env::var_os("APPIMAGE").is_some() {
+        if let Some(orig) = std::env::var_os("APPIMAGE_ORIG_LD_LIBRARY_PATH") {
+            if orig.is_empty() {
+                cmd.env_remove("LD_LIBRARY_PATH");
+            } else {
+                cmd.env("LD_LIBRARY_PATH", orig);
+            }
+        } else {
+            cmd.env_remove("LD_LIBRARY_PATH");
+        }
+    }
+    let _ = cmd.spawn();
+}

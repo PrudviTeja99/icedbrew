@@ -2,6 +2,7 @@ mod brew;
 mod catalog;
 mod types;
 mod ui;
+mod updater;
 
 use ui::BrewLinuxApp;
 
