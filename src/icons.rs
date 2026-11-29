@@ -1,8 +1,30 @@
 use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use tokio::sync::Semaphore;
 
 use crate::types::PackageKind;
 
-const MAX_ICON_BYTES: usize = 512 * 1024;
+const MAX_ICON_BYTES: usize = 256 * 1024;
+
+static HTTP_CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+static ICON_SEMAPHORE: OnceLock<Semaphore> = OnceLock::new();
+
+fn client() -> Option<&'static reqwest::Client> {
+    HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent("icedbrew/0.1")
+                .timeout(std::time::Duration::from_secs(4))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+fn semaphore() -> &'static Semaphore {
+    ICON_SEMAPHORE.get_or_init(|| Semaphore::new(3))
+}
 
 pub fn cached_icon_path(name: &str, kind: PackageKind) -> Option<PathBuf> {
     let base = dirs::cache_dir()?.join("icedbrew").join("icons");
@@ -42,20 +64,21 @@ pub async fn fetch_and_cache_icon(
         return Ok((name, kind, bytes));
     }
 
+    let _permit = semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "Semaphore closed".to_string())?;
+
     let (origin, host) = parse_origin_and_host(&homepage)
         .ok_or_else(|| "Invalid homepage URL".to_string())?;
 
-    let candidates = vec![
+    let client = client().ok_or_else(|| "HTTP client unavailable".to_string())?;
+
+    let candidates = [
         format!("{origin}/apple-touch-icon.png"),
         format!("{origin}/favicon-32x32.png"),
         format!("https://www.google.com/s2/favicons?domain={host}&sz=64"),
     ];
-
-    let client = reqwest::Client::builder()
-        .user_agent("icedbrew/0.1")
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
 
     for url in candidates {
         let Ok(resp) = client.get(&url).send().await else {
@@ -115,14 +138,6 @@ fn is_supported_raster(bytes: &[u8]) -> bool {
     }
     // JPEG
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return true;
-    }
-    // ICO
-    if bytes.starts_with(&[0x00, 0x00, 0x01, 0x00]) {
-        return true;
-    }
-    // GIF
-    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return true;
     }
     // WebP

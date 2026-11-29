@@ -538,10 +538,12 @@ impl BrewLinuxApp {
             return Task::none();
         };
         let mut tasks = Vec::new();
-        for pkg in &cat.packages {
-            if pkg.kind != PackageKind::Cask {
-                continue;
-            }
+        for pkg in cat
+            .packages
+            .iter()
+            .filter(|p| p.kind == PackageKind::Cask && !p.deprecated && !p.disabled)
+            .take(8)
+        {
             let key = (pkg.name.clone(), pkg.kind);
             if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
                 continue;
