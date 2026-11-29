@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Brew Linux
+Name=IcedBrew
 Comment=Universal Linux GUI manager for Homebrew formulae and Linux casks
-Exec=brew-linux
-Icon=brew-linux
+Exec=icedbrew
+Icon=icedbrew
 Categories=System;PackageManager;Utility;
 Terminal=false

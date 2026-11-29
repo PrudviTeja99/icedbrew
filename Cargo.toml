@@ -1,5 +1,5 @@
 [package]
-name = "brew-linux"
+name = "icedbrew"
 version = "0.1.0"
 edition = "2021"
 description = "A fast, universal Linux GUI manager for Homebrew formulae and Linux casks"

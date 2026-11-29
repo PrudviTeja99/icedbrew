@@ -177,7 +177,7 @@ impl LinuxCatalog {
 
 pub async fn refresh_catalog_from_network() -> Result<LinuxCatalog, String> {
     let client = reqwest::Client::builder()
-        .user_agent("brew-linux/0.1")
+        .user_agent("icedbrew/0.1")
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
@@ -230,7 +230,7 @@ pub async fn refresh_catalog_from_network() -> Result<LinuxCatalog, String> {
 }
 
 fn user_catalog_dir() -> Option<PathBuf> {
-    dirs::data_local_dir().map(|d| d.join("brew-linux").join("catalog"))
+    dirs::data_local_dir().map(|d| d.join("icedbrew").join("catalog"))
 }
 
 fn gunzip_bytes(input: &[u8]) -> Result<Vec<u8>, String> {

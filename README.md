@@ -1,4 +1,4 @@
-# Brew Linux
+# IcedBrew
 
 A pure-Rust (`iced`) Linux GUI manager for **Homebrew formulae and Linux-compatible casks**, inspired by [brew-browser](https://github.com/msitarzewski/brew-browser) and built specifically to package into a universal Linux **AppImage**.
 
@@ -21,4 +21,4 @@ cargo build --release
 ```
 
 ## AppImage CI
-Push to `main`/`master` or tag `v*` to trigger `.github/workflows/appimage.yml`, which builds on `ubuntu-22.04` for broad `glibc` compatibility and produces `brew-linux-x86_64.AppImage`.
+Push to `main`/`master` or tag `v*` to trigger `.github/workflows/appimage.yml`, which builds on `ubuntu-22.04` for broad `glibc` compatibility and produces `icedbrew-x86_64.AppImage`.

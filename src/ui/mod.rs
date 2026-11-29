@@ -112,7 +112,7 @@ impl BrewLinuxApp {
     }
 
     pub fn title(&self) -> String {
-        "Brew Linux — Homebrew Formulae & Casks".to_string()
+        "IcedBrew — Linux Homebrew Formulae & Casks".to_string()
     }
 
     pub fn theme(&self) -> Theme {
@@ -403,7 +403,7 @@ impl BrewLinuxApp {
             .spacing(6)
             .padding(14)
             .width(Length::Fixed(210.0))
-            .push(text("Brew Linux").size(20))
+            .push(text("IcedBrew").size(20))
             .push(
                 text(if self.env.installed {
                     "Linuxbrew Ready"
