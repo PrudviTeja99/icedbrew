@@ -77,6 +77,8 @@ pub struct Package {
     pub stable_version: Option<String>,
     pub description: Option<String>,
     pub homepage: Option<String>,
+    pub source_url: Option<String>,
+    pub upstream_url: Option<String>,
     pub license: Option<String>,
     pub tap: String,
     pub outdated: bool,

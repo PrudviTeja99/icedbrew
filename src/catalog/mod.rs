@@ -100,6 +100,8 @@ impl LinuxCatalog {
                 continue;
             }
             linux_formula_count += 1;
+            let source_url = build_brew_github_url(&f.tap, f.ruby_source_path.as_deref());
+            let upstream_url = f.urls.and_then(|u| u.stable).and_then(|s| s.url);
             packages.push(Package {
                 display_name: f.name.clone(),
                 name: f.name,
@@ -109,6 +111,8 @@ impl LinuxCatalog {
                 stable_version: f.versions.and_then(|v| v.stable),
                 description: f.desc,
                 homepage: f.homepage,
+                source_url,
+                upstream_url,
                 license: extract_license(f.license),
                 tap: f.tap,
                 outdated: false,
@@ -138,6 +142,8 @@ impl LinuxCatalog {
                 .depends_on
                 .and_then(|d| d.formula)
                 .unwrap_or_default();
+            let source_url = build_brew_github_url(&c.tap, c.ruby_source_path.as_deref());
+            let upstream_url = extract_cask_linux_url(&c.variations).or(c.url);
             packages.push(Package {
                 name: c.token.clone(),
                 full_name: c.token,
@@ -147,6 +153,8 @@ impl LinuxCatalog {
                 stable_version: c.version,
                 description: c.desc,
                 homepage: c.homepage,
+                source_url,
+                upstream_url,
                 license: None,
                 tap: c.tap,
                 outdated: false,
@@ -284,6 +292,26 @@ fn extract_cask_linux_arches(variations: &Option<HashMap<String, Value>>) -> Vec
     arches
 }
 
+fn build_brew_github_url(tap: &str, ruby_source_path: Option<&str>) -> Option<String> {
+    let rel = ruby_source_path?.trim_start_matches('/');
+    let repo = match tap {
+        "homebrew/core" => "Homebrew/homebrew-core",
+        "homebrew/cask" => "Homebrew/homebrew-cask",
+        _ => return None,
+    };
+    Some(format!("https://github.com/{repo}/blob/HEAD/{rel}"))
+}
+
+fn extract_cask_linux_url(variations: &Option<HashMap<String, Value>>) -> Option<String> {
+    let vars = variations.as_ref()?;
+    for key in ["x86_64_linux", "arm64_linux"] {
+        if let Some(url) = vars.get(key).and_then(|v| v.get("url")).and_then(|u| u.as_str()) {
+            return Some(url.to_string());
+        }
+    }
+    None
+}
+
 fn extract_license(v: Option<Value>) -> Option<String> {
     fn first_str(val: &Value) -> Option<String> {
         match val {
@@ -312,8 +340,20 @@ struct RawFormula {
     #[serde(default)]
     conflicts_with: Vec<String>,
     versions: Option<RawVersions>,
+    urls: Option<RawUrls>,
+    ruby_source_path: Option<String>,
     tap: String,
     bottle: Option<RawBottle>,
+}
+
+#[derive(Deserialize)]
+struct RawUrls {
+    stable: Option<RawStableUrl>,
+}
+
+#[derive(Deserialize)]
+struct RawStableUrl {
+    url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +384,8 @@ struct RawCask {
     #[serde(default)]
     disabled: bool,
     version: Option<String>,
+    url: Option<String>,
+    ruby_source_path: Option<String>,
     tap: String,
     variations: Option<HashMap<String, Value>>,
     depends_on: Option<RawCaskDependsOn>,
