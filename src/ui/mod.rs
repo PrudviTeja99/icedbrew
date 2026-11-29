@@ -988,7 +988,7 @@ impl BrewLinuxApp {
         } else if let Some(info) = &self.available_update {
             if !self.updating_app && self.appimage_path.is_some() && info.asset_url.is_some() {
                 upd_actions = upd_actions.push(
-                    button(format!("Update to {}", info.version))
+                    button(text(format!("Update to {}", info.version)))
                         .style(button::primary)
                         .on_press(Message::ApplyAppUpdate),
                 );
