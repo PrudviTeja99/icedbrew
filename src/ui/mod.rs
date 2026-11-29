@@ -9,7 +9,7 @@ use iced::widget::{
     button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list, row,
     scrollable, svg, text, text_input, vertical_space, Column, Row,
 };
-use iced::{Alignment, Color, Element, Font, Length, Subscription, Task, Theme};
+use iced::{Alignment, Color, Element, Font, Length, Padding, Subscription, Task, Theme};
 use tokio::sync::mpsc;
 
 use crate::brew::{self, StreamEvent};
@@ -698,7 +698,12 @@ impl BrewLinuxApp {
             container(main_content)
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .padding(24)
+                .padding(Padding {
+                    top: 24.0,
+                    right: 28.0,
+                    bottom: 24.0,
+                    left: 24.0,
+                })
                 .style(theme::canvas_style(dark)),
         );
 
@@ -1105,7 +1110,13 @@ impl BrewLinuxApp {
                 ]
                 .align_y(Alignment::Center),
             )
-            .push(cask_cards);
+            .push(cask_cards)
+            .padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 0.0,
+            });
 
         scrollable(dash_col).into()
     }
@@ -1270,9 +1281,18 @@ impl BrewLinuxApp {
             );
         }
 
-        column![header, scrollable(list_col).height(Length::Fill)]
-            .spacing(12)
-            .into()
+        column![
+            header,
+            scrollable(list_col.padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 0.0,
+            }))
+            .height(Length::Fill)
+        ]
+        .spacing(12)
+        .into()
     }
 
     fn view_library(&self) -> Element<'_, Message> {
@@ -1403,9 +1423,18 @@ impl BrewLinuxApp {
             }
         }
 
-        column![header, scrollable(list_col).height(Length::Fill)]
-            .spacing(12)
-            .into()
+        column![
+            header,
+            scrollable(list_col.padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 0.0,
+            }))
+            .height(Length::Fill)
+        ]
+        .spacing(12)
+        .into()
     }
 
     fn view_updates(&self) -> Element<'_, Message> {
@@ -2177,12 +2206,24 @@ impl BrewLinuxApp {
             );
         }
 
-        container(scrollable(col))
-            .width(Length::Fixed(360.0))
-            .height(Length::Fill)
-            .padding(18)
-            .style(theme::sidebar_style(dark))
-            .into()
+        container(
+            scrollable(col.padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 0.0,
+            })),
+        )
+        .width(Length::Fixed(376.0))
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 20.0,
+            right: 22.0,
+            bottom: 20.0,
+            left: 18.0,
+        })
+        .style(theme::sidebar_style(dark))
+        .into()
     }
 }
 
