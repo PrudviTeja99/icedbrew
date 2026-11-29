@@ -1,11 +1,11 @@
 use iced::widget::{button, container};
 use iced::{Border, Color, Shadow, Theme, Vector};
 
-pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {
+pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
     Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
 }
 
-const fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Color {
+fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Color {
     Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
 }
 
