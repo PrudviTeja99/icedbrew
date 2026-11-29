@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use chrono::Local;
 use iced::futures::SinkExt;
+use iced::keyboard;
 use iced::widget::{
     button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list, row,
     scrollable, svg, text, text_input, vertical_space, Column, Row,
@@ -23,6 +24,7 @@ use crate::updater::{self, UpdateInfo};
 
 const PAGE_SIZE: usize = 100;
 const LOGO_SVG: &[u8] = include_bytes!("../../packaging/icedbrew.svg");
+const SEARCH_INPUT_ID: &str = "icedbrew-search-input";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryScope {
@@ -88,6 +90,8 @@ pub enum Message {
     RestartApp,
     OpenUrl(String),
     IconFetched(Result<DecodedIcon, String>),
+    FocusSearch,
+    EscapePressed,
     StreamTick(StreamEvent),
     StreamReady(mpsc::UnboundedSender<StreamEvent>),
 }
@@ -205,7 +209,16 @@ impl BrewLinuxApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        Subscription::run(stream_worker)
+        let keys = keyboard::on_key_press(|key, modifiers| match key {
+            keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::EscapePressed),
+            keyboard::Key::Character(ref c)
+                if modifiers.command() && c.eq_ignore_ascii_case("f") =>
+            {
+                Some(Message::FocusSearch)
+            }
+            _ => None,
+        });
+        Subscription::batch([Subscription::run(stream_worker), keys])
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -517,6 +530,22 @@ impl BrewLinuxApp {
                         (icon.name, icon.kind),
                         image::Handle::from_rgba(icon.width, icon.height, icon.rgba),
                     );
+                }
+                Task::none()
+            }
+            Message::FocusSearch => {
+                if self.tab != SidebarTab::Discover && self.tab != SidebarTab::Library {
+                    self.tab = SidebarTab::Discover;
+                }
+                text_input::focus(text_input::Id::new(SEARCH_INPUT_ID))
+            }
+            Message::EscapePressed => {
+                if self.selected_package.is_some() {
+                    self.selected_package = None;
+                    self.confirm_uninstall = None;
+                } else if !self.search_query.is_empty() {
+                    self.search_query.clear();
+                    self.discover_limit = PAGE_SIZE;
                 }
                 Task::none()
             }
@@ -1173,6 +1202,7 @@ impl BrewLinuxApp {
             {
                 let mut search_row = row![
                     text_input("Search Linux formulae & casks...", &self.search_query)
+                        .id(text_input::Id::new(SEARCH_INPUT_ID))
                         .on_input(Message::SearchChanged)
                         .padding(10)
                         .width(Length::Fill),
@@ -1366,6 +1396,7 @@ impl BrewLinuxApp {
             {
                 let mut search_row = row![
                     text_input("Filter installed packages...", &self.search_query)
+                        .id(text_input::Id::new(SEARCH_INPUT_ID))
                         .on_input(Message::SearchChanged)
                         .padding(10)
                         .width(Length::Fill),
