@@ -1,6 +1,14 @@
 use iced::widget::{button, container};
 use iced::{Border, Color, Shadow, Theme, Vector};
 
+pub const fn rgb8(r: u8, g: u8, b: u8) -> Color {
+    Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
+}
+
+const fn rgba8(r: u8, g: u8, b: u8, a: f32) -> Color {
+    Color::from_rgba(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a)
+}
+
 #[derive(Clone, Copy)]
 pub struct AppColors {
     pub bg_canvas: Color,
@@ -28,49 +36,49 @@ pub struct AppColors {
 pub fn colors(dark: bool) -> AppColors {
     if dark {
         AppColors {
-            bg_canvas: Color::from_rgb8(15, 19, 26),
-            bg_sidebar: Color::from_rgb8(20, 25, 35),
-            bg_card: Color::from_rgb8(26, 32, 44),
-            bg_card_hover: Color::from_rgb8(33, 41, 56),
-            bg_terminal: Color::from_rgb8(11, 14, 20),
-            border: Color::from_rgb8(42, 51, 68),
-            text_primary: Color::from_rgb8(237, 242, 247),
-            text_muted: Color::from_rgb8(148, 163, 184),
-            accent: Color::from_rgb8(245, 158, 11),
-            accent_soft: Color::from_rgba8(245, 158, 11, 0.16),
-            success: Color::from_rgb8(16, 185, 129),
-            success_soft: Color::from_rgba8(16, 185, 129, 0.16),
-            warning: Color::from_rgb8(251, 191, 36),
-            warning_soft: Color::from_rgba8(251, 191, 36, 0.16),
-            danger: Color::from_rgb8(239, 68, 68),
-            danger_soft: Color::from_rgba8(239, 68, 68, 0.16),
-            formula: Color::from_rgb8(56, 189, 248),
-            formula_soft: Color::from_rgba8(56, 189, 248, 0.16),
-            cask: Color::from_rgb8(167, 139, 250),
-            cask_soft: Color::from_rgba8(167, 139, 250, 0.18),
+            bg_canvas: rgb8(15, 19, 26),
+            bg_sidebar: rgb8(20, 25, 35),
+            bg_card: rgb8(26, 32, 44),
+            bg_card_hover: rgb8(33, 41, 56),
+            bg_terminal: rgb8(11, 14, 20),
+            border: rgb8(42, 51, 68),
+            text_primary: rgb8(237, 242, 247),
+            text_muted: rgb8(148, 163, 184),
+            accent: rgb8(245, 158, 11),
+            accent_soft: rgba8(245, 158, 11, 0.16),
+            success: rgb8(16, 185, 129),
+            success_soft: rgba8(16, 185, 129, 0.16),
+            warning: rgb8(251, 191, 36),
+            warning_soft: rgba8(251, 191, 36, 0.16),
+            danger: rgb8(239, 68, 68),
+            danger_soft: rgba8(239, 68, 68, 0.16),
+            formula: rgb8(56, 189, 248),
+            formula_soft: rgba8(56, 189, 248, 0.16),
+            cask: rgb8(167, 139, 250),
+            cask_soft: rgba8(167, 139, 250, 0.18),
         }
     } else {
         AppColors {
-            bg_canvas: Color::from_rgb8(244, 246, 250),
-            bg_sidebar: Color::from_rgb8(255, 255, 255),
-            bg_card: Color::from_rgb8(255, 255, 255),
-            bg_card_hover: Color::from_rgb8(248, 250, 252),
-            bg_terminal: Color::from_rgb8(17, 24, 39),
-            border: Color::from_rgb8(226, 232, 240),
-            text_primary: Color::from_rgb8(15, 23, 42),
-            text_muted: Color::from_rgb8(100, 116, 139),
-            accent: Color::from_rgb8(217, 119, 6),
-            accent_soft: Color::from_rgba8(245, 158, 11, 0.15),
-            success: Color::from_rgb8(5, 150, 105),
-            success_soft: Color::from_rgba8(16, 185, 129, 0.14),
-            warning: Color::from_rgb8(217, 119, 6),
-            warning_soft: Color::from_rgba8(245, 158, 11, 0.14),
-            danger: Color::from_rgb8(220, 38, 38),
-            danger_soft: Color::from_rgba8(239, 68, 68, 0.14),
-            formula: Color::from_rgb8(2, 132, 199),
-            formula_soft: Color::from_rgba8(56, 189, 248, 0.15),
-            cask: Color::from_rgb8(124, 58, 237),
-            cask_soft: Color::from_rgba8(139, 92, 246, 0.15),
+            bg_canvas: rgb8(244, 246, 250),
+            bg_sidebar: rgb8(255, 255, 255),
+            bg_card: rgb8(255, 255, 255),
+            bg_card_hover: rgb8(248, 250, 252),
+            bg_terminal: rgb8(17, 24, 39),
+            border: rgb8(226, 232, 240),
+            text_primary: rgb8(15, 23, 42),
+            text_muted: rgb8(100, 116, 139),
+            accent: rgb8(217, 119, 6),
+            accent_soft: rgba8(245, 158, 11, 0.15),
+            success: rgb8(5, 150, 105),
+            success_soft: rgba8(16, 185, 129, 0.14),
+            warning: rgb8(217, 119, 6),
+            warning_soft: rgba8(245, 158, 11, 0.14),
+            danger: rgb8(220, 38, 38),
+            danger_soft: rgba8(239, 68, 68, 0.14),
+            formula: rgb8(2, 132, 199),
+            formula_soft: rgba8(56, 189, 248, 0.15),
+            cask: rgb8(124, 58, 237),
+            cask_soft: rgba8(139, 92, 246, 0.15),
         }
     }
 }
@@ -119,7 +127,7 @@ pub fn terminal_style(dark: bool) -> impl Fn(&Theme) -> container::Style {
     let c = colors(dark);
     move |_| container::Style {
         background: Some(c.bg_terminal.into()),
-        text_color: Some(Color::from_rgb8(226, 232, 240)),
+        text_color: Some(rgb8(226, 232, 240)),
         border: Border {
             color: c.border,
             width: 1.0,
@@ -188,7 +196,7 @@ pub fn pill_tab_style(dark: bool, active: bool) -> impl Fn(&Theme, button::Statu
             c.bg_card
         };
         let text_color = if active {
-            Color::from_rgb8(17, 24, 39)
+            rgb8(17, 24, 39)
         } else {
             c.text_primary
         };
@@ -209,12 +217,12 @@ pub fn accent_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> but
     let c = colors(dark);
     move |_, status| {
         let bg = match status {
-            button::Status::Hovered => Color::from_rgb8(217, 119, 6),
+            button::Status::Hovered => rgb8(217, 119, 6),
             _ => c.accent,
         };
         button::Style {
             background: Some(bg.into()),
-            text_color: Color::from_rgb8(17, 24, 39),
+            text_color: rgb8(17, 24, 39),
             border: Border {
                 radius: 8.0.into(),
                 ..Default::default()

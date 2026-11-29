@@ -1281,7 +1281,7 @@ impl BrewLinuxApp {
                                 text(log_text)
                                     .size(12)
                                     .font(Font::MONOSPACE)
-                                    .color(Color::from_rgb8(226, 232, 240))
+                                    .color(theme::rgb8(226, 232, 240))
                             )
                             .padding(12)
                             .width(Length::Fill)
