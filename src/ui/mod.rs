@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use chrono::Local;
 use iced::futures::SinkExt;
 use iced::widget::{
-    button, checkbox, column, container, horizontal_rule, horizontal_space, pick_list, row,
+    button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list, row,
     scrollable, svg, text, text_input, vertical_space, Column, Row,
 };
 use iced::{Alignment, Color, Element, Font, Length, Subscription, Task, Theme};
@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use crate::brew::{self, StreamEvent};
 use crate::catalog::{self, LinuxCatalog};
 use crate::config::AppConfig;
+use crate::icons;
 use crate::types::{
     BrewEnvironment, JobOutput, KindFilter, LinuxArchFilter, Package, PackageKind, SidebarTab,
 };
@@ -86,6 +87,7 @@ pub enum Message {
     AppUpdateApplied(Result<(), String>),
     RestartApp,
     OpenUrl(String),
+    IconFetched(Result<(String, PackageKind, Vec<u8>), String>),
     StreamTick(StreamEvent),
     StreamReady(mpsc::UnboundedSender<StreamEvent>),
 }
@@ -123,6 +125,8 @@ pub struct BrewLinuxApp {
     taps: Vec<String>,
     tap_input: String,
     cleanup_preview: Option<String>,
+    icon_cache: HashMap<(String, PackageKind), image::Handle>,
+    icon_inflight: HashSet<(String, PackageKind)>,
 }
 
 impl BrewLinuxApp {
@@ -162,6 +166,8 @@ impl BrewLinuxApp {
             taps: Vec::new(),
             tap_input: String::new(),
             cleanup_preview: None,
+            icon_cache: HashMap::new(),
+            icon_inflight: HashSet::new(),
         };
 
         let load_cat = Task::perform(
@@ -234,6 +240,7 @@ impl BrewLinuxApp {
                     Ok(cat) => {
                         self.catalog_error = None;
                         self.catalog = Some(cat);
+                        return self.prefetch_cask_icons();
                     }
                     Err(e) => {
                         self.catalog_error = Some(e);
@@ -308,9 +315,9 @@ impl BrewLinuxApp {
                 Task::none()
             }
             Message::SelectPackage(name, kind) => {
-                self.selected_package = Some((name, kind));
+                self.selected_package = Some((name.clone(), kind));
                 self.confirm_uninstall = None;
-                Task::none()
+                self.fetch_icon_for_package(name, kind)
             }
             Message::CloseDetail => {
                 self.selected_package = None;
@@ -503,6 +510,14 @@ impl BrewLinuxApp {
                 updater::open_url(&url);
                 Task::none()
             }
+            Message::IconFetched(res) => {
+                if let Ok((name, kind, bytes)) = res {
+                    self.icon_inflight.remove(&(name.clone(), kind));
+                    self.icon_cache
+                        .insert((name, kind), image::Handle::from_bytes(bytes));
+                }
+                Task::none()
+            }
         }
     }
 
@@ -516,6 +531,59 @@ impl BrewLinuxApp {
         };
         cfg.set_arch_filter(self.arch_filter);
         cfg.save();
+    }
+
+    fn prefetch_cask_icons(&mut self) -> Task<Message> {
+        let Some(cat) = &self.catalog else {
+            return Task::none();
+        };
+        let mut tasks = Vec::new();
+        for pkg in &cat.packages {
+            if pkg.kind != PackageKind::Cask {
+                continue;
+            }
+            let key = (pkg.name.clone(), pkg.kind);
+            if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
+                continue;
+            }
+            if let Some(hp) = pkg.homepage.clone() {
+                self.icon_inflight.insert(key);
+                let name = pkg.name.clone();
+                let kind = pkg.kind;
+                tasks.push(Task::perform(
+                    icons::fetch_and_cache_icon(name, kind, hp),
+                    Message::IconFetched,
+                ));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn fetch_icon_for_package(&mut self, name: String, kind: PackageKind) -> Task<Message> {
+        let key = (name.clone(), kind);
+        if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
+            return Task::none();
+        }
+        let homepage = self
+            .resolve_selected()
+            .and_then(|p| p.homepage)
+            .or_else(|| {
+                self.catalog.as_ref().and_then(|cat| {
+                    cat.packages
+                        .iter()
+                        .find(|p| p.name == name && p.kind == kind)
+                        .and_then(|p| p.homepage.clone())
+                })
+            });
+
+        let Some(hp) = homepage else {
+            return Task::none();
+        };
+        self.icon_inflight.insert(key);
+        Task::perform(
+            icons::fetch_and_cache_icon(name, kind, hp),
+            Message::IconFetched,
+        )
     }
 
     fn refresh_installed_task(&mut self) -> Task<Message> {
@@ -1710,12 +1778,24 @@ impl BrewLinuxApp {
             ("F", c.formula, c.formula_soft)
         };
 
-        let icon_box = container(text(glyph).size(14).color(kind_fg))
-            .width(34)
-            .height(34)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(theme::badge_style(kind_bg));
+        let icon_box: Element<'a, Message> =
+            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
+                container(image(handle.clone()).width(28).height(28))
+                    .width(34)
+                    .height(34)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            } else {
+                container(text(glyph).size(14).color(kind_fg))
+                    .width(34)
+                    .height(34)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            };
 
         let mut badges = row![
             container(text(pkg.kind.label()).size(11).color(kind_fg))
@@ -1944,10 +2024,31 @@ impl BrewLinuxApp {
             }
         }
 
+        let detail_icon: Element<'_, Message> =
+            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
+                container(image(handle.clone()).width(34).height(34))
+                    .width(42)
+                    .height(42)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            } else {
+                let glyph = if pkg.kind == PackageKind::Cask { "C" } else { "F" };
+                container(text(glyph).size(18).color(kind_fg))
+                    .width(42)
+                    .height(42)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            };
+
         let mut col = Column::new()
             .spacing(12)
             .push(
                 row![
+                    detail_icon,
                     column![
                         text(pkg.display_name.clone()).size(20).color(c.text_primary),
                         row![
@@ -1966,6 +2067,7 @@ impl BrewLinuxApp {
                         .padding([4, 9])
                         .on_press(Message::CloseDetail),
                 ]
+                .spacing(10)
                 .align_y(Alignment::Start),
             )
             .push(actions)

@@ -1,6 +1,7 @@
 mod brew;
 mod catalog;
 mod config;
+mod icons;
 mod types;
 mod ui;
 mod updater;
