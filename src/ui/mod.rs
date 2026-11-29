@@ -1677,7 +1677,7 @@ impl BrewLinuxApp {
                 column![
                     row![
                         text("Stable").size(12).color(c.text_muted).width(Length::Fill),
-                        text(pkg.stable_version.as_deref().unwrap_or("-"))
+                        text(pkg.stable_version.clone().unwrap_or_else(|| "-".to_string()))
                             .size(12)
                             .color(c.text_primary),
                     ],
@@ -1686,13 +1686,17 @@ impl BrewLinuxApp {
                             .size(12)
                             .color(c.text_muted)
                             .width(Length::Fill),
-                        text(pkg.installed_version.as_deref().unwrap_or("No"))
-                            .size(12)
-                            .color(c.text_primary),
+                        text(
+                            pkg.installed_version
+                                .clone()
+                                .unwrap_or_else(|| "No".to_string())
+                        )
+                        .size(12)
+                        .color(c.text_primary),
                     ],
                     row![
                         text("License").size(12).color(c.text_muted).width(Length::Fill),
-                        text(pkg.license.as_deref().unwrap_or("-"))
+                        text(pkg.license.clone().unwrap_or_else(|| "-".to_string()))
                             .size(12)
                             .color(c.text_primary),
                     ],
