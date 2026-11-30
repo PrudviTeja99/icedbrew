@@ -234,18 +234,18 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
     let tap_infos: Vec<TapInfoJson> = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("Failed to parse tap-info JSON: {e}"))?;
 
-    let mut formula_entries: Vec<(String, String)> = Vec::new();
-    let mut cask_entries: Vec<(String, String)> = Vec::new();
+    let mut formula_entries: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut cask_entries: Vec<(String, String, Option<String>)> = Vec::new();
 
     for t in tap_infos {
         if t.name == "homebrew/core" || t.name == "homebrew/cask" {
             continue;
         }
         for f in t.formula_names {
-            formula_entries.push((f, t.name.clone()));
+            formula_entries.push((f, t.name.clone(), t.path.clone()));
         }
         for c in t.cask_tokens {
-            cask_entries.push((c, t.name.clone()));
+            cask_entries.push((c, t.name.clone(), t.path.clone()));
         }
     }
 
@@ -261,7 +261,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
             "--json=v2".to_string(),
             "--formula".to_string(),
         ];
-        args.extend(formula_entries.iter().map(|(n, _)| n.clone()));
+        args.extend(formula_entries.iter().map(|(n, _, _)| n.clone()));
         let mut parsed_names = std::collections::HashSet::new();
 
         if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
@@ -278,21 +278,25 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
             }
         }
 
-        for (full, tap) in formula_entries {
+        for (full, tap, tap_path) in formula_entries {
             let short = full.rsplit('/').next().unwrap_or(&full).to_string();
             if !parsed_names.contains(&full) && !parsed_names.contains(&short) {
+                let rb = tap_path
+                    .as_deref()
+                    .and_then(|p| parse_rb_metadata(p, PackageKind::Formula, &short))
+                    .unwrap_or_default();
                 packages.push(Package {
-                    display_name: short.clone(),
+                    display_name: rb.display_name.unwrap_or_else(|| short.clone()),
                     name: short,
                     full_name: full,
                     kind: PackageKind::Formula,
                     installed_version: None,
-                    stable_version: None,
-                    description: Some(format!("Formula from {tap}")),
-                    homepage: tap_repo_url(&tap),
+                    stable_version: rb.version,
+                    description: rb.desc,
+                    homepage: rb.homepage.or_else(|| tap_repo_url(&tap)),
                     source_url: tap_repo_url(&tap),
-                    upstream_url: None,
-                    license: None,
+                    upstream_url: rb.url,
+                    license: rb.license,
                     tap,
                     outdated: false,
                     pinned: false,
@@ -314,7 +318,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
             "--json=v2".to_string(),
             "--cask".to_string(),
         ];
-        args.extend(cask_entries.iter().map(|(n, _)| n.clone()));
+        args.extend(cask_entries.iter().map(|(n, _, _)| n.clone()));
         let mut parsed_tokens = std::collections::HashSet::new();
 
         if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
@@ -331,20 +335,24 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
             }
         }
 
-        for (full, tap) in cask_entries {
+        for (full, tap, tap_path) in cask_entries {
             let short = full.rsplit('/').next().unwrap_or(&full).to_string();
             if !parsed_tokens.contains(&full) && !parsed_tokens.contains(&short) {
+                let rb = tap_path
+                    .as_deref()
+                    .and_then(|p| parse_rb_metadata(p, PackageKind::Cask, &short))
+                    .unwrap_or_default();
                 packages.push(Package {
-                    display_name: short.clone(),
+                    display_name: rb.display_name.unwrap_or_else(|| short.clone()),
                     name: short,
                     full_name: full,
                     kind: PackageKind::Cask,
                     installed_version: None,
-                    stable_version: None,
-                    description: Some(format!("Cask from {tap}")),
-                    homepage: tap_repo_url(&tap),
+                    stable_version: rb.version,
+                    description: rb.desc,
+                    homepage: rb.homepage.or_else(|| tap_repo_url(&tap)),
                     source_url: tap_repo_url(&tap),
-                    upstream_url: None,
+                    upstream_url: rb.url,
                     license: None,
                     tap,
                     outdated: false,
@@ -468,6 +476,92 @@ fn parse_custom_cask_value(v: &serde_json::Value) -> Option<Package> {
     })
 }
 
+#[derive(Default)]
+struct RbMetadata {
+    display_name: Option<String>,
+    desc: Option<String>,
+    homepage: Option<String>,
+    version: Option<String>,
+    url: Option<String>,
+    license: Option<String>,
+}
+
+fn parse_rb_metadata(tap_path: &str, kind: PackageKind, short_name: &str) -> Option<RbMetadata> {
+    let base = Path::new(tap_path);
+    let first_char = short_name.chars().next().unwrap_or('a').to_string();
+    let candidates = match kind {
+        PackageKind::Formula => vec![
+            base.join("Formula").join(format!("{short_name}.rb")),
+            base.join("Formula").join(&first_char).join(format!("{short_name}.rb")),
+            base.join(format!("{short_name}.rb")),
+        ],
+        PackageKind::Cask => vec![
+            base.join("Casks").join(format!("{short_name}.rb")),
+            base.join("Casks").join(&first_char).join(format!("{short_name}.rb")),
+        ],
+    };
+
+    let content = candidates
+        .into_iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())?;
+
+    let mut meta = RbMetadata::default();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if meta.display_name.is_none() {
+            if let Some(val) = extract_rb_string_arg(trimmed, "name") {
+                meta.display_name = Some(val);
+            }
+        }
+        if meta.desc.is_none() {
+            if let Some(val) = extract_rb_string_arg(trimmed, "desc") {
+                meta.desc = Some(val);
+            }
+        }
+        if meta.homepage.is_none() {
+            if let Some(val) = extract_rb_string_arg(trimmed, "homepage") {
+                meta.homepage = Some(val);
+            }
+        }
+        if meta.version.is_none() {
+            if let Some(val) = extract_rb_string_arg(trimmed, "version") {
+                meta.version = Some(val);
+            }
+        }
+        if meta.url.is_none() {
+            if let Some(val) = extract_rb_string_arg(trimmed, "url") {
+                meta.url = Some(val);
+            }
+        }
+        if meta.license.is_none() {
+            if let Some(val) = extract_rb_string_arg(trimmed, "license") {
+                meta.license = Some(val);
+            }
+        }
+    }
+
+    if let (Some(url), Some(ver)) = (&meta.url, &meta.version) {
+        meta.url = Some(url.replace("#{version}", ver));
+    }
+
+    Some(meta)
+}
+
+fn extract_rb_string_arg(line: &str, key: &str) -> Option<String> {
+    let rest = line.strip_prefix(key)?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &rest[1..];
+    let end = inner.find(quote)?;
+    Some(inner[..end].to_string())
+}
+
 fn tap_repo_url(tap: &str) -> Option<String> {
     let mut parts = tap.split('/');
     let user = parts.next()?;
@@ -560,6 +654,7 @@ pub async fn run_brew_job(
 #[derive(Deserialize)]
 struct TapInfoJson {
     name: String,
+    path: Option<String>,
     #[serde(default)]
     formula_names: Vec<String>,
     #[serde(default)]

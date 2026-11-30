@@ -738,12 +738,12 @@ impl BrewLinuxApp {
         let cat_pkg = self
             .custom_tap_packages
             .iter()
-            .find(|p| &p.name == name && &p.kind == kind)
+            .find(|p| (&p.full_name == name || &p.name == name) && &p.kind == kind)
             .or_else(|| {
                 self.catalog.as_ref().and_then(|cat| {
                     cat.packages
                         .iter()
-                        .find(|p| &p.name == name && &p.kind == kind)
+                        .find(|p| (&p.full_name == name || &p.name == name) && &p.kind == kind)
                 })
             });
 
@@ -2040,11 +2040,16 @@ impl BrewLinuxApp {
                     .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
             );
         } else if !is_installed {
+            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                pkg.full_name.clone()
+            } else {
+                pkg.name.clone()
+            };
             right_col = right_col.push(
                 button(text("Install").size(11))
                     .style(theme::secondary_button_style(dark))
                     .padding([5, 10])
-                    .on_press(Message::InstallPackage(pkg.name.clone(), pkg.kind)),
+                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
             );
         }
 
@@ -2072,7 +2077,7 @@ impl BrewLinuxApp {
         .padding(0)
         .width(Length::Fill)
         .style(button::text)
-        .on_press(Message::SelectPackage(pkg.name.clone(), pkg.kind))
+        .on_press(Message::SelectPackage(pkg.full_name.clone(), pkg.kind))
         .into()
     }
 
@@ -2140,14 +2145,20 @@ impl BrewLinuxApp {
                 );
             }
         } else {
+            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                pkg.full_name.clone()
+            } else {
+                pkg.name.clone()
+            };
             actions = actions.push(
                 button(text("Install").size(13))
                     .style(theme::accent_button_style(dark))
                     .padding([8, 14])
-                    .on_press(Message::InstallPackage(pkg.name.clone(), pkg.kind)),
+                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
             );
         }
 
+        let is_official_tap = pkg.tap == "homebrew/core" || pkg.tap == "homebrew/cask";
         let brew_web_url = match pkg.kind {
             PackageKind::Formula => format!("https://formulae.brew.sh/formula/{}", pkg.name),
             PackageKind::Cask => format!("https://formulae.brew.sh/cask/{}", pkg.name),
@@ -2170,12 +2181,14 @@ impl BrewLinuxApp {
                     .on_press(Message::OpenUrl(src.clone())),
             );
         }
-        links_row = links_row.push(
-            button(text("formulae.brew.sh ↗").size(11))
-                .style(theme::secondary_button_style(dark))
-                .padding([5, 10])
-                .on_press(Message::OpenUrl(brew_web_url)),
-        );
+        if is_official_tap {
+            links_row = links_row.push(
+                button(text("formulae.brew.sh ↗").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::OpenUrl(brew_web_url)),
+            );
+        }
 
         let (kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
             (c.cask, c.cask_soft)
