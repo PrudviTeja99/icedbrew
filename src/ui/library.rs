@@ -1,0 +1,243 @@
+use iced::widget::{
+    button, checkbox, column, container, horizontal_space, pick_list, row, scrollable, text,
+    text_input, Column,
+};
+use iced::{Alignment, Element, Length, Padding};
+
+use crate::types::{KindFilter, Package};
+
+use super::{theme, BrewLinuxApp, LibraryScope, Message, SEARCH_INPUT_ID};
+
+impl BrewLinuxApp {
+    pub(super) fn view_library(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+        let q = self.search_query.trim().to_lowercase();
+
+        let filtered: Vec<&Package> = self
+            .installed
+            .iter()
+            .filter(|p| self.kind_filter.matches(p.kind))
+            .filter(|p| match self.library_scope {
+                LibraryScope::All => true,
+                LibraryScope::Requested => p.installed_on_request,
+                LibraryScope::Dependencies => p.installed_as_dependency,
+            })
+            .filter(|p| {
+                if q.is_empty() {
+                    true
+                } else {
+                    p.name.to_lowercase().contains(&q)
+                        || p.description
+                            .as_deref()
+                            .map(|d| d.to_lowercase().contains(&q))
+                            .unwrap_or(false)
+                }
+            })
+            .collect();
+
+        let scope_tabs = row![
+            button(text(LibraryScope::All.label()).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.library_scope == LibraryScope::All
+                ))
+                .on_press(Message::LibraryScopeChanged(LibraryScope::All)),
+            button(text(LibraryScope::Requested.label()).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.library_scope == LibraryScope::Requested
+                ))
+                .on_press(Message::LibraryScopeChanged(LibraryScope::Requested)),
+            button(text(LibraryScope::Dependencies.label()).size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(
+                    dark,
+                    self.library_scope == LibraryScope::Dependencies
+                ))
+                .on_press(Message::LibraryScopeChanged(LibraryScope::Dependencies)),
+        ]
+        .spacing(6);
+
+        let header = column![
+            row![
+                column![
+                    text("Installed Library").size(26).color(c.text_primary),
+                    text(format!("{} packages installed locally", self.installed.len()))
+                        .size(12)
+                        .color(c.text_muted),
+                ]
+                .spacing(3),
+                horizontal_space(),
+                button(text("Refresh").size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::RefreshInstalled),
+            ]
+            .align_y(Alignment::Center),
+            {
+                let mut search_row = row![
+                    text_input("Filter installed packages...", &self.search_query)
+                        .id(text_input::Id::new(SEARCH_INPUT_ID))
+                        .on_input(Message::SearchChanged)
+                        .style(theme::text_input_style(dark))
+                        .padding(10)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+                if !self.search_query.is_empty() {
+                    search_row = search_row.push(
+                        button(text("Clear").size(12))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([10, 12])
+                            .on_press(Message::SearchChanged(String::new())),
+                    );
+                }
+                search_row.push(
+                    pick_list(
+                        [KindFilter::All, KindFilter::Formulae, KindFilter::Casks],
+                        Some(self.kind_filter),
+                        Message::KindFilterChanged,
+                    )
+                    .style(theme::pick_list_style(dark))
+                    .menu_style(theme::menu_style(dark))
+                    .padding(10),
+                )
+            },
+            scope_tabs,
+        ]
+        .spacing(12);
+
+        if self.installed_loading {
+            return column![
+                header,
+                text("Querying `brew info --json=v2 --installed`...")
+                    .size(14)
+                    .color(c.text_muted)
+            ]
+            .spacing(12)
+            .into();
+        }
+        if let Some(err) = &self.installed_error {
+            return column![header, text(format!("Error: {err}")).color(c.danger)]
+                .spacing(12)
+                .into();
+        }
+
+        let mut list_col = Column::new().spacing(8);
+        if filtered.is_empty() {
+            list_col = list_col.push(
+                container(text("No installed packages match this filter.").color(c.text_muted))
+                    .padding(20)
+                    .width(Length::Fill)
+                    .style(theme::card_style(dark)),
+            );
+        } else {
+            for pkg in filtered {
+                list_col = list_col.push(self.view_package_row(pkg, true));
+            }
+        }
+
+        column![
+            header,
+            scrollable(list_col.padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 8.0,
+                left: 0.0,
+            }))
+            .direction(theme::thin_scrollbar())
+            .style(theme::scrollbar_style(dark))
+            .height(Length::Fill)
+        ]
+        .spacing(12)
+        .into()
+    }
+
+    pub(super) fn view_updates(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+        let outdated: Vec<&Package> = self.installed.iter().filter(|p| p.outdated).collect();
+
+        let header = row![
+            column![
+                text(format!("Available Updates ({})", outdated.len()))
+                    .size(26)
+                    .color(c.text_primary),
+                text("Upgrade outdated formulae and casks")
+                    .size(12)
+                    .color(c.text_muted),
+            ]
+            .spacing(3),
+            horizontal_space(),
+            checkbox("Greedy (casks)", self.greedy_upgrade)
+                .style(theme::checkbox_style(dark))
+                .on_toggle(Message::ToggleGreedyUpgrade),
+            button(text("Check Updates").size(13))
+                .style(theme::secondary_button_style(dark))
+                .padding([8, 14])
+                .on_press(Message::RunBrewUpdate),
+            button(text("Upgrade All").size(13))
+                .style(theme::accent_button_style(dark))
+                .padding([8, 14])
+                .on_press(Message::RunUpgradeAll),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center);
+
+        let mut list_col = Column::new().spacing(8);
+        if outdated.is_empty() {
+            list_col = list_col.push(
+                container(
+                    text("All installed packages are up to date!")
+                        .size(15)
+                        .color(c.success),
+                )
+                .padding(20)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+            );
+        } else {
+            for pkg in outdated {
+                list_col = list_col.push(
+                    container(
+                        row![
+                            column![
+                                text(&pkg.display_name).size(15).color(c.text_primary),
+                                text(format!(
+                                    "{}  →  {}",
+                                    pkg.installed_version.as_deref().unwrap_or("?"),
+                                    pkg.stable_version.as_deref().unwrap_or("latest")
+                                ))
+                                .size(12)
+                                .color(c.warning),
+                            ]
+                            .spacing(4)
+                            .width(Length::Fill),
+                            button(text("Upgrade").size(12))
+                                .style(theme::accent_button_style(dark))
+                                .padding([6, 14])
+                                .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+                        ]
+                        .align_y(Alignment::Center),
+                    )
+                    .padding(14)
+                    .style(theme::card_style(dark)),
+                );
+            }
+        }
+
+        column![
+            header,
+            scrollable(list_col)
+                .direction(theme::thin_scrollbar())
+                .style(theme::scrollbar_style(dark))
+                .height(Length::Fill)
+        ]
+        .spacing(14)
+        .into()
+    }
+}

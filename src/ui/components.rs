@@ -1,0 +1,569 @@
+use iced::widget::{
+    button, checkbox, column, container, horizontal_rule, image, row, scrollable, text, Column,
+    Row,
+};
+use iced::{Alignment, Element, Length, Padding};
+
+use crate::types::{Package, PackageKind};
+
+use super::{theme, BrewLinuxApp, Message};
+
+impl BrewLinuxApp {
+    pub(super) fn view_package_row<'a>(
+        &self,
+        pkg: &'a Package,
+        is_installed: bool,
+    ) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
+        let is_selected = self
+            .selected_package
+            .as_ref()
+            .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
+            .unwrap_or(false);
+
+        let (glyph, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            ("C", c.cask, c.cask_soft)
+        } else {
+            ("F", c.formula, c.formula_soft)
+        };
+
+        let icon_box: Element<'a, Message> =
+            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
+                container(image(handle.clone()).width(28).height(28))
+                    .width(34)
+                    .height(34)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            } else {
+                container(text(glyph).size(14).color(kind_fg))
+                    .width(34)
+                    .height(34)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            };
+
+        let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
+        let mut badges = row![
+            container(text(pkg.kind.label()).size(11).color(kind_fg))
+                .padding([2, 7])
+                .style(theme::badge_style(kind_bg)),
+            container(text(&pkg.tap).size(11).color(if is_custom_tap {
+                c.accent
+            } else {
+                c.text_muted
+            }))
+            .padding([2, 7])
+            .style(theme::badge_style(if is_custom_tap {
+                c.accent_soft
+            } else {
+                c.bg_card_hover
+            })),
+        ]
+        .spacing(6);
+
+        if is_installed {
+            badges = badges.push(
+                container(text("Installed").size(11).color(c.success))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.success_soft)),
+            );
+        }
+        if pkg.outdated {
+            badges = badges.push(
+                container(text("Outdated").size(11).color(c.warning))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.warning_soft)),
+            );
+        }
+        if pkg.pinned {
+            badges = badges.push(
+                container(text("Pinned").size(11).color(c.text_muted))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        }
+        if pkg.deprecated || pkg.disabled {
+            badges = badges.push(
+                container(
+                    text(if pkg.disabled {
+                        "Disabled"
+                    } else {
+                        "Deprecated"
+                    })
+                    .size(11)
+                    .color(c.danger),
+                )
+                .padding([2, 7])
+                .style(theme::badge_style(c.danger_soft)),
+            );
+        }
+
+        let desc = pkg.description.as_deref().unwrap_or("");
+        let version = pkg
+            .installed_version
+            .as_deref()
+            .or(pkg.stable_version.as_deref())
+            .unwrap_or("");
+
+        let mut right_col = row![
+            container(text(version).size(11).color(c.text_muted))
+                .padding([3, 8])
+                .style(theme::badge_style(c.bg_card_hover)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if pkg.outdated {
+            right_col = right_col.push(
+                button(text("Upgrade").size(11))
+                    .style(theme::accent_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+            );
+        } else if !is_installed {
+            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                pkg.full_name.clone()
+            } else {
+                pkg.name.clone()
+            };
+            right_col = right_col.push(
+                button(text("Install").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
+            );
+        }
+
+        let content = row![
+            icon_box,
+            column![
+                row![text(&pkg.display_name).size(15).color(c.text_primary), badges]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                text(desc).size(12).color(c.text_muted),
+            ]
+            .spacing(4)
+            .width(Length::Fill),
+            right_col,
+        ]
+        .align_y(Alignment::Center)
+        .spacing(12);
+
+        button(
+            container(content)
+                .padding([12, 14])
+                .width(Length::Fill)
+                .style(theme::row_card_style(dark, is_selected)),
+        )
+        .padding(0)
+        .width(Length::Fill)
+        .style(button::text)
+        .on_press(Message::SelectPackage(pkg.full_name.clone(), pkg.kind))
+        .into()
+    }
+
+    pub(super) fn view_detail_pane(&self, pkg: Package) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
+        let installed = self
+            .installed_map()
+            .get(&(pkg.name.clone(), pkg.kind))
+            .copied();
+
+        let is_installed = installed.is_some();
+        let is_outdated = installed.map(|p| p.outdated).unwrap_or(false);
+        let is_pinned = installed.map(|p| p.pinned).unwrap_or(false);
+
+        let confirming_uninstall = self
+            .confirm_uninstall
+            .as_ref()
+            .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
+            .unwrap_or(false);
+
+        let mut actions = Row::new().spacing(8);
+        let mut uninstall_confirm_card: Option<Element<'_, Message>> = None;
+        if is_installed {
+            if confirming_uninstall {
+                let mut confirm_col = column![
+                    text(format!("Uninstall {}?", pkg.display_name))
+                        .size(13)
+                        .color(c.danger),
+                ]
+                .spacing(8);
+                if pkg.kind == PackageKind::Cask {
+                    confirm_col = confirm_col.push(
+                        checkbox("Include --zap (remove leftover files)", self.uninstall_zap)
+                            .style(theme::checkbox_style(dark))
+                            .on_toggle(Message::ToggleUninstallZap),
+                    );
+                }
+                confirm_col = confirm_col.push(
+                    row![
+                        button(text("Confirm Uninstall").size(12))
+                            .style(button::danger)
+                            .padding([7, 12])
+                            .on_press(Message::UninstallPackage(pkg.name.clone(), pkg.kind)),
+                        button(text("Cancel").size(12))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([7, 12])
+                            .on_press(Message::CancelUninstall),
+                    ]
+                    .spacing(8),
+                );
+                uninstall_confirm_card = Some(
+                    container(confirm_col)
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(theme::card_style(dark))
+                        .into(),
+                );
+            } else {
+                if is_outdated {
+                    actions = actions.push(
+                        button(text("Upgrade").size(13))
+                            .style(theme::accent_button_style(dark))
+                            .padding([8, 14])
+                            .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+                    );
+                }
+                if pkg.kind == PackageKind::Formula {
+                    actions = actions.push(
+                        button(text(if is_pinned { "Unpin" } else { "Pin" }).size(13))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([8, 14])
+                            .on_press(Message::PinPackage(
+                                pkg.name.clone(),
+                                pkg.kind,
+                                !is_pinned,
+                            )),
+                    );
+                }
+                let target_name = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                    pkg.full_name.clone()
+                } else {
+                    pkg.name.clone()
+                };
+                actions = actions.push(
+                    button(text("Reinstall").size(13))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([8, 14])
+                        .on_press(Message::ReinstallPackage(target_name, pkg.kind)),
+                );
+                actions = actions.push(
+                    button(text("Uninstall").size(13))
+                        .style(button::danger)
+                        .padding([8, 14])
+                        .on_press(Message::RequestUninstall(pkg.name.clone(), pkg.kind)),
+                );
+            }
+        } else if pkg.kind == PackageKind::Cask && self.untrusted_taps.contains(&pkg.tap) {
+            actions = actions.push(
+                button(text(format!("Trust {} to Install", pkg.tap)).size(13))
+                    .style(theme::accent_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::TrustTap(pkg.tap.clone())),
+            );
+        } else {
+            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                pkg.full_name.clone()
+            } else {
+                pkg.name.clone()
+            };
+            actions = actions.push(
+                button(text("Install").size(13))
+                    .style(theme::accent_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
+            );
+        }
+
+        let is_official_tap = pkg.tap == "homebrew/core" || pkg.tap == "homebrew/cask";
+        let brew_web_url = match pkg.kind {
+            PackageKind::Formula => format!("https://formulae.brew.sh/formula/{}", pkg.name),
+            PackageKind::Cask => format!("https://formulae.brew.sh/cask/{}", pkg.name),
+        };
+
+        let mut links_row = Row::new().spacing(6);
+        if let Some(hp) = &pkg.homepage {
+            links_row = links_row.push(
+                button(text("Homepage ↗").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::OpenUrl(hp.clone())),
+            );
+        }
+        if let Some(src) = &pkg.source_url {
+            links_row = links_row.push(
+                button(text("Brew Source (.rb) ↗").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::OpenUrl(src.clone())),
+            );
+        }
+        if is_official_tap {
+            links_row = links_row.push(
+                button(text("formulae.brew.sh ↗").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::OpenUrl(brew_web_url)),
+            );
+        }
+
+        let (kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            (c.cask, c.cask_soft)
+        } else {
+            (c.formula, c.formula_soft)
+        };
+
+        let mut arch_row = Row::new().spacing(6);
+        if pkg.linux_arches.is_empty() {
+            arch_row = arch_row.push(
+                container(text("local").size(11).color(c.text_muted))
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        } else {
+            for a in &pkg.linux_arches {
+                arch_row = arch_row.push(
+                    container(text(a.clone()).size(11).color(c.formula))
+                        .padding([2, 7])
+                        .style(theme::badge_style(c.formula_soft)),
+                );
+            }
+        }
+
+        let detail_icon: Element<'_, Message> =
+            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
+                container(image(handle.clone()).width(34).height(34))
+                    .width(42)
+                    .height(42)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            } else {
+                let glyph = if pkg.kind == PackageKind::Cask { "C" } else { "F" };
+                container(text(glyph).size(18).color(kind_fg))
+                    .width(42)
+                    .height(42)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            };
+
+        let mut col = Column::new()
+            .spacing(12)
+            .push(
+                row![
+                    detail_icon,
+                    column![
+                        text(pkg.display_name.clone()).size(20).color(c.text_primary),
+                        row![
+                            container(text(pkg.kind.label()).size(11).color(kind_fg))
+                                .padding([2, 7])
+                                .style(theme::badge_style(kind_bg)),
+                            text(pkg.tap.clone()).size(12).color(c.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(4)
+                    .width(Length::Fill),
+                    button(
+                        text("Close")
+                            .size(12)
+                            .wrapping(text::Wrapping::None)
+                    )
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::CloseDetail),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Start),
+            )
+            .push(actions);
+        if let Some(confirm_card) = uninstall_confirm_card {
+            col = col.push(confirm_card);
+        }
+        col = col.push(links_row).push(horizontal_rule(1));
+
+        if let Some(active_job) = self.jobs.iter().find(|j| {
+            j.running && (j.command.contains(&pkg.name) || j.command.contains(&pkg.full_name))
+        }) {
+            col = col.push(
+                container(
+                    column![
+                        text(&active_job.stage).size(12).color(c.accent),
+                        self.view_progress_bar(active_job.progress, 7.0),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+            );
+        }
+
+        if let Some(desc) = &pkg.description {
+            col = col.push(text(desc.clone()).size(13).color(c.text_primary));
+        }
+
+        let license_label = match (&pkg.license, pkg.kind) {
+            (Some(lic), _) => lic.clone(),
+            (None, PackageKind::Cask) => "Not tracked (Cask)".to_string(),
+            (None, PackageKind::Formula) => "-".to_string(),
+        };
+
+        let mut meta_col = column![
+            row![
+                text("Stable").size(12).color(c.text_muted).width(Length::Fill),
+                text(pkg.stable_version.clone().unwrap_or_else(|| "-".to_string()))
+                    .size(12)
+                    .color(c.text_primary),
+            ],
+            row![
+                text("Installed")
+                    .size(12)
+                    .color(c.text_muted)
+                    .width(Length::Fill),
+                text(
+                    pkg.installed_version
+                        .clone()
+                        .unwrap_or_else(|| "No".to_string())
+                )
+                .size(12)
+                .color(c.text_primary),
+            ],
+            row![
+                text("License").size(12).color(c.text_muted).width(Length::Fill),
+                text(license_label).size(12).color(c.text_primary),
+            ],
+            column![
+                text("Linux Targets").size(12).color(c.text_muted),
+                arch_row,
+            ]
+            .spacing(4),
+        ]
+        .spacing(8);
+
+        if let Some(upstream) = &pkg.upstream_url {
+            meta_col = meta_col.push(
+                column![
+                    text("Upstream Source / Download").size(12).color(c.text_muted),
+                    button(text(upstream.clone()).size(11).color(c.formula))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([5, 8])
+                        .width(Length::Fill)
+                        .on_press(Message::OpenUrl(upstream.clone())),
+                ]
+                .spacing(4),
+            );
+        }
+
+        col = col.push(
+            container(meta_col)
+                .padding(12)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+        );
+
+        if !pkg.dependencies.is_empty() {
+            let mut dep_col = Column::new().spacing(6);
+            dep_col = dep_col.push(
+                text(format!("Dependencies ({})", pkg.dependencies.len()))
+                    .size(13)
+                    .color(c.text_primary),
+            );
+            for dep in &pkg.dependencies {
+                dep_col = dep_col.push(
+                    button(text(dep.clone()).size(12))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([4, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::SelectPackage(dep.clone(), PackageKind::Formula)),
+                );
+            }
+            col = col.push(dep_col);
+        }
+
+        if !pkg.conflicts_with.is_empty() {
+            col = col.push(
+                container(
+                    column![
+                        text("Conflicts With").size(12).color(c.danger),
+                        text(pkg.conflicts_with.join(", "))
+                            .size(12)
+                            .color(c.text_muted),
+                    ]
+                    .spacing(4),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+            );
+        }
+
+        container(
+            scrollable(col.padding(Padding {
+                top: 0.0,
+                right: 10.0,
+                bottom: 8.0,
+                left: 0.0,
+            }))
+            .direction(theme::thin_scrollbar())
+            .style(theme::scrollbar_style(dark)),
+        )
+        .width(Length::Fixed(376.0))
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 20.0,
+            right: 22.0,
+            bottom: 20.0,
+            left: 18.0,
+        })
+        .style(theme::sidebar_style(dark))
+        .into()
+    }
+
+    pub(super) fn view_progress_bar(&self, progress: f32, height: f32) -> Element<'_, Message> {
+        let c = theme::colors(self.dark_mode);
+        let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u16;
+        let inner: Element<'_, Message> = if pct == 0 {
+            container(text("").size(1))
+                .width(Length::Fill)
+                .height(height)
+                .into()
+        } else if pct >= 100 {
+            container(text("").size(1))
+                .width(Length::Fill)
+                .height(height)
+                .style(theme::badge_style(c.accent))
+                .into()
+        } else {
+            row![
+                container(text("").size(1))
+                    .width(Length::FillPortion(pct))
+                    .height(height)
+                    .style(theme::badge_style(c.accent)),
+                container(text("").size(1))
+                    .width(Length::FillPortion(100 - pct))
+                    .height(height),
+            ]
+            .into()
+        };
+
+        container(inner)
+            .width(Length::Fill)
+            .height(height)
+            .style(theme::badge_style(c.bg_card_hover))
+            .into()
+    }
+}
