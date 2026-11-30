@@ -220,7 +220,12 @@ pub async fn fetch_taps(brew_path: PathBuf) -> Result<Vec<String>, String> {
     Ok(taps)
 }
 
-pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package>, String> {
+pub struct CustomTapResult {
+    pub packages: Vec<Package>,
+    pub untrusted_taps: std::collections::HashSet<String>,
+}
+
+pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<CustomTapResult, String> {
     let output = brew_command(&brew_path)
         .args(["tap-info", "--json", "--installed"])
         .output()
@@ -235,7 +240,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
         .map_err(|e| format!("Failed to parse tap-info JSON: {e}"))?;
 
     let mut formula_entries: Vec<(String, String, Option<String>)> = Vec::new();
-    let mut cask_entries: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut cask_taps: Vec<(String, Vec<String>, Option<String>)> = Vec::new();
 
     for t in tap_infos {
         if t.name == "homebrew/core" || t.name == "homebrew/cask" {
@@ -244,16 +249,20 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
         for f in t.formula_names {
             formula_entries.push((f, t.name.clone(), t.path.clone()));
         }
-        for c in t.cask_tokens {
-            cask_entries.push((c, t.name.clone(), t.path.clone()));
+        if !t.cask_tokens.is_empty() {
+            cask_taps.push((t.name, t.cask_tokens, t.path));
         }
     }
 
-    if formula_entries.is_empty() && cask_entries.is_empty() {
-        return Ok(Vec::new());
+    if formula_entries.is_empty() && cask_taps.is_empty() {
+        return Ok(CustomTapResult {
+            packages: Vec::new(),
+            untrusted_taps: std::collections::HashSet::new(),
+        });
     }
 
     let mut packages = Vec::new();
+    let mut untrusted_taps = std::collections::HashSet::new();
 
     if !formula_entries.is_empty() {
         let mut args = vec![
@@ -312,16 +321,20 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
         }
     }
 
-    if !cask_entries.is_empty() {
+    for (tap, tokens, tap_path) in cask_taps {
         let mut args = vec![
             "info".to_string(),
             "--json=v2".to_string(),
             "--cask".to_string(),
         ];
-        args.extend(cask_entries.iter().map(|(n, _, _)| n.clone()));
+        args.extend(tokens.iter().cloned());
         let mut parsed_tokens = std::collections::HashSet::new();
 
         if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("untrusted tap") {
+                untrusted_taps.insert(tap.clone());
+            }
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
                 if let Some(arr) = val.get("casks").and_then(|v| v.as_array()) {
                     for item in arr {
@@ -335,7 +348,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
             }
         }
 
-        for (full, tap, tap_path) in cask_entries {
+        for full in tokens {
             let short = full.rsplit('/').next().unwrap_or(&full).to_string();
             if !parsed_tokens.contains(&full) && !parsed_tokens.contains(&short) {
                 let rb = tap_path
@@ -354,7 +367,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
                     source_url: tap_repo_url(&tap),
                     upstream_url: rb.url,
                     license: None,
-                    tap,
+                    tap: tap.clone(),
                     outdated: false,
                     pinned: false,
                     installed_on_request: false,
@@ -370,7 +383,10 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
     }
 
     packages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    Ok(packages)
+    Ok(CustomTapResult {
+        packages,
+        untrusted_taps,
+    })
 }
 
 fn parse_custom_formula_value(v: &serde_json::Value) -> Option<Package> {

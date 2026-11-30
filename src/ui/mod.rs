@@ -13,7 +13,7 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Font, Length, Padding, Subscription, Task, Theme};
 use tokio::sync::mpsc;
 
-use crate::brew::{self, StreamEvent};
+use crate::brew::{self, CustomTapResult, StreamEvent};
 use crate::catalog::{self, LinuxCatalog};
 use crate::config::AppConfig;
 use crate::icons::{self, DecodedIcon};
@@ -77,7 +77,7 @@ pub enum Message {
     CleanupPreviewLoaded(Result<String, String>),
     ExportBrewfile,
     TapsLoaded(Result<Vec<String>, String>),
-    CustomTapPackagesLoaded(Result<Vec<Package>, String>),
+    CustomTapPackagesLoaded(Result<CustomTapResult, String>),
     TapInputChanged(String),
     AddTap,
     TrustTap(String),
@@ -133,6 +133,7 @@ pub struct BrewLinuxApp {
     appimage_path: Option<PathBuf>,
     taps: Vec<String>,
     custom_tap_packages: Vec<Package>,
+    untrusted_taps: HashSet<String>,
     tap_input: String,
     cleanup_preview: Option<String>,
     icon_cache: HashMap<(String, PackageKind), image::Handle>,
@@ -176,6 +177,7 @@ impl BrewLinuxApp {
             appimage_path: updater::appimage_writable_path(),
             taps: Vec::new(),
             custom_tap_packages: Vec::new(),
+            untrusted_taps: HashSet::new(),
             tap_input: String::new(),
             cleanup_preview: None,
             icon_cache: HashMap::new(),
@@ -465,8 +467,9 @@ impl BrewLinuxApp {
             }
             Message::CustomTapPackagesLoaded(res) => {
                 match res {
-                    Ok(pkgs) => {
-                        self.custom_tap_packages = pkgs;
+                    Ok(data) => {
+                        self.custom_tap_packages = data.packages;
+                        self.untrusted_taps = data.untrusted_taps;
                     }
                     Err(e) => {
                         self.status_banner = Some(format!("Tap load error: {e}"));
@@ -1375,6 +1378,36 @@ impl BrewLinuxApp {
             .color(c.text_muted),
         );
 
+        if !self.untrusted_taps.is_empty() {
+            let mut trust_list = Column::new().spacing(6);
+            let mut sorted_taps: Vec<&String> = self.untrusted_taps.iter().collect();
+            sorted_taps.sort();
+            for tap in sorted_taps {
+                trust_list = trust_list.push(
+                    row![
+                        text(format!(
+                            "Tap '{tap}' is untrusted by Homebrew for casks. Trust it to load full info & install:"
+                        ))
+                        .size(12)
+                        .color(c.warning)
+                        .width(Length::Fill),
+                        button(text(format!("Trust {tap}")).size(12))
+                            .style(theme::accent_button_style(dark))
+                            .padding([6, 12])
+                            .on_press(Message::TrustTap(tap.clone())),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                );
+            }
+            header = header.push(
+                container(trust_list)
+                    .padding(12)
+                    .width(Length::Fill)
+                    .style(theme::card_style(dark)),
+            );
+        }
+
         let mut list_col = Column::new().spacing(8);
         for pkg in filtered.iter().take(self.discover_limit) {
             let is_inst = installed_keys.contains(&(pkg.name.clone(), pkg.kind));
@@ -1890,16 +1923,21 @@ impl BrewLinuxApp {
                         {
                             let mut taps_col = Column::new().spacing(6);
                             for tap in &self.taps {
-                                let is_official = tap == "homebrew/core" || tap == "homebrew/cask";
+                                let is_untrusted = self.untrusted_taps.contains(tap);
                                 let mut tap_row = row![
                                     text(tap.clone()).size(12).color(c.text_primary).width(Length::Fill),
                                 ]
                                 .spacing(6)
                                 .align_y(Alignment::Center);
-                                if !is_official {
+                                if is_untrusted {
+                                    tap_row = tap_row.push(
+                                        container(text("Untrusted").size(10).color(c.warning))
+                                            .padding([2, 6])
+                                            .style(theme::badge_style(c.warning_soft)),
+                                    );
                                     tap_row = tap_row.push(
                                         button(text("Trust").size(11))
-                                            .style(theme::secondary_button_style(dark))
+                                            .style(theme::accent_button_style(dark))
                                             .padding([4, 10])
                                             .on_press(Message::TrustTap(tap.clone())),
                                     );
@@ -2157,6 +2195,13 @@ impl BrewLinuxApp {
                         .on_press(Message::RequestUninstall(pkg.name.clone(), pkg.kind)),
                 );
             }
+        } else if pkg.kind == PackageKind::Cask && self.untrusted_taps.contains(&pkg.tap) {
+            actions = actions.push(
+                button(text(format!("Trust {} to Install", pkg.tap)).size(13))
+                    .style(theme::accent_button_style(dark))
+                    .padding([8, 14])
+                    .on_press(Message::TrustTap(pkg.tap.clone())),
+            );
         } else {
             let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
                 pkg.full_name.clone()
