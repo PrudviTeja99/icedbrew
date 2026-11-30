@@ -300,10 +300,15 @@ impl BrewLinuxApp {
                 match res {
                     Ok(cat) => {
                         self.catalog_error = None;
+                        self.status_banner = Some(format!(
+                            "Catalog refreshed ({} formulae, {} casks)",
+                            cat.linux_formula_count, cat.linux_cask_count
+                        ));
                         self.catalog = Some(cat);
                         return self.prefetch_cask_icons();
                     }
                     Err(e) => {
+                        self.status_banner = Some(format!("Catalog refresh failed: {e}"));
                         self.catalog_error = Some(e);
                     }
                 }
