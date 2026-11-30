@@ -141,4 +141,46 @@ pub struct JobOutput {
     pub running: bool,
     pub exit_code: Option<i32>,
     pub started_at: String,
+    pub progress: f32,
+    pub stage: String,
+}
+
+impl JobOutput {
+    pub fn update_progress_from_line(&mut self, line: &str) {
+        let lower = line.to_lowercase();
+        let trimmed = line.trim();
+        if lower.contains("==> fetching") {
+            self.progress = self.progress.max(0.18);
+            self.stage = trimmed.trim_start_matches("==>").trim().to_string();
+        } else if lower.contains("==> downloading") {
+            self.progress = self.progress.max(0.35);
+            self.stage = trimmed.trim_start_matches("==>").trim().to_string();
+        } else if lower.contains("==> verifying") || lower.contains("==> checking") {
+            self.progress = self.progress.max(0.55);
+            self.stage = trimmed.trim_start_matches("==>").trim().to_string();
+        } else if lower.contains("==> pouring")
+            || lower.contains("==> installing")
+            || lower.contains("==> moving")
+            || lower.contains("==> extracting")
+        {
+            self.progress = self.progress.max(0.72);
+            self.stage = trimmed.trim_start_matches("==>").trim().to_string();
+        } else if lower.contains("==> linking")
+            || lower.contains("==> caveats")
+            || lower.contains("==> running")
+        {
+            self.progress = self.progress.max(0.90);
+            self.stage = trimmed.trim_start_matches("==>").trim().to_string();
+        } else if line.contains("🍺") || lower.contains("was successfully installed") {
+            self.progress = 1.0;
+            self.stage = "Installed".to_string();
+        } else if trimmed.ends_with('%') {
+            if let Some(pct_str) = trimmed.split_whitespace().last() {
+                if let Ok(pct) = pct_str.trim_end_matches('%').parse::<f32>() {
+                    let mapped = 0.35 + (pct.clamp(0.0, 100.0) / 100.0) * 0.25;
+                    self.progress = self.progress.max(mapped);
+                }
+            }
+        }
+    }
 }

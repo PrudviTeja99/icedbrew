@@ -7,8 +7,8 @@ use chrono::Local;
 use iced::futures::SinkExt;
 use iced::keyboard;
 use iced::widget::{
-    button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list, row,
-    scrollable, svg, text, text_input, vertical_space, Column, Row,
+    button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list,
+    progress_bar, row, scrollable, svg, text, text_input, vertical_space, Column, Row,
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding, Subscription, Task, Theme};
 use tokio::sync::mpsc;
@@ -240,6 +240,7 @@ impl BrewLinuxApp {
             Message::StreamTick(ev) => match ev {
                 StreamEvent::Line(job_id, line) => {
                     if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
+                        job.update_progress_from_line(&line);
                         job.lines.push(line);
                     }
                     Task::none()
@@ -248,6 +249,12 @@ impl BrewLinuxApp {
                     if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
                         job.running = false;
                         job.exit_code = Some(code);
+                        job.progress = 1.0;
+                        job.stage = if code == 0 {
+                            "Completed".to_string()
+                        } else {
+                            format!("Failed (exit {code})")
+                        };
                     }
                     self.status_banner = Some(if code == 0 {
                         format!("Job #{job_id} completed")
@@ -717,6 +724,8 @@ impl BrewLinuxApp {
                 running: true,
                 exit_code: None,
                 started_at: Local::now().format("%H:%M:%S").to_string(),
+                progress: 0.08,
+                stage: "Starting...".to_string(),
             },
         );
         self.status_banner = Some(format!("Running: {cmd_str}"));
@@ -951,6 +960,10 @@ impl BrewLinuxApp {
                     column![
                         text("Running Task").size(11).color(c.accent),
                         text(&running_job.command).size(11).color(c.text_primary),
+                        progress_bar(0.0..=1.0, running_job.progress)
+                            .height(6)
+                            .style(theme::progress_bar_style(dark)),
+                        text(&running_job.stage).size(10).color(c.text_muted),
                         button(text("View Console →").size(11))
                             .style(theme::secondary_button_style(dark))
                             .width(Length::Fill)
@@ -1737,6 +1750,15 @@ impl BrewLinuxApp {
                             ]
                             .spacing(8)
                             .align_y(Alignment::Center),
+                            row![
+                                progress_bar(0.0..=1.0, job.progress)
+                                    .height(8)
+                                    .style(theme::progress_bar_style(dark))
+                                    .width(Length::Fill),
+                                text(&job.stage).size(11).color(c.text_muted),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
                             container(
                                 text(log_text)
                                     .size(12)
@@ -2320,6 +2342,25 @@ impl BrewLinuxApp {
             .push(actions)
             .push(links_row)
             .push(horizontal_rule(1));
+
+        if let Some(active_job) = self.jobs.iter().find(|j| {
+            j.running && (j.command.contains(&pkg.name) || j.command.contains(&pkg.full_name))
+        }) {
+            col = col.push(
+                container(
+                    column![
+                        text(&active_job.stage).size(12).color(c.accent),
+                        progress_bar(0.0..=1.0, active_job.progress)
+                            .height(7)
+                            .style(theme::progress_bar_style(dark)),
+                    ]
+                    .spacing(6),
+                )
+                .padding(10)
+                .width(Length::Fill)
+                .style(theme::card_style(dark)),
+            );
+        }
 
         if let Some(desc) = &pkg.description {
             col = col.push(text(desc.clone()).size(13).color(c.text_primary));
