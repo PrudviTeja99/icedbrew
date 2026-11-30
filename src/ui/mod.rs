@@ -2042,10 +2042,22 @@ impl BrewLinuxApp {
                     .into()
             };
 
+        let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
         let mut badges = row![
             container(text(pkg.kind.label()).size(11).color(kind_fg))
                 .padding([2, 7])
-                .style(theme::badge_style(kind_bg))
+                .style(theme::badge_style(kind_bg)),
+            container(text(&pkg.tap).size(11).color(if is_custom_tap {
+                c.accent
+            } else {
+                c.text_muted
+            }))
+            .padding([2, 7])
+            .style(theme::badge_style(if is_custom_tap {
+                c.accent_soft
+            } else {
+                c.bg_card_hover
+            })),
         ]
         .spacing(6);
 
