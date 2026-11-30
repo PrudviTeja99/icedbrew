@@ -234,109 +234,238 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package
     let tap_infos: Vec<TapInfoJson> = serde_json::from_slice(&output.stdout)
         .map_err(|e| format!("Failed to parse tap-info JSON: {e}"))?;
 
-    let mut formula_names = Vec::new();
-    let mut cask_tokens = Vec::new();
+    let mut formula_entries: Vec<(String, String)> = Vec::new();
+    let mut cask_entries: Vec<(String, String)> = Vec::new();
 
     for t in tap_infos {
         if t.name == "homebrew/core" || t.name == "homebrew/cask" {
             continue;
         }
-        formula_names.extend(t.formula_names);
-        cask_tokens.extend(t.cask_tokens);
+        for f in t.formula_names {
+            formula_entries.push((f, t.name.clone()));
+        }
+        for c in t.cask_tokens {
+            cask_entries.push((c, t.name.clone()));
+        }
     }
 
-    if formula_names.is_empty() && cask_tokens.is_empty() {
+    if formula_entries.is_empty() && cask_entries.is_empty() {
         return Ok(Vec::new());
     }
 
     let mut packages = Vec::new();
 
-    if !formula_names.is_empty() {
+    if !formula_entries.is_empty() {
         let mut args = vec![
             "info".to_string(),
             "--json=v2".to_string(),
             "--formula".to_string(),
         ];
-        args.extend(formula_names);
+        args.extend(formula_entries.iter().map(|(n, _)| n.clone()));
+        let mut parsed_names = std::collections::HashSet::new();
+
         if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
-            if out.status.success() {
-                if let Ok(parsed) = serde_json::from_slice::<BrewInfoV2>(&out.stdout) {
-                    for f in parsed.formulae {
-                        let source_url = tap_repo_url(&f.tap);
-                        packages.push(Package {
-                            display_name: f.name.clone(),
-                            name: f.name,
-                            full_name: f.full_name,
-                            kind: PackageKind::Formula,
-                            installed_version: None,
-                            stable_version: f.versions.and_then(|v| v.stable),
-                            description: f.desc,
-                            homepage: f.homepage,
-                            source_url,
-                            upstream_url: None,
-                            license: f.license,
-                            tap: f.tap,
-                            outdated: false,
-                            pinned: false,
-                            installed_on_request: false,
-                            installed_as_dependency: false,
-                            deprecated: f.deprecated,
-                            disabled: f.disabled,
-                            linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
-                            dependencies: f.dependencies,
-                            conflicts_with: f.conflicts_with,
-                        });
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                if let Some(arr) = val.get("formulae").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(pkg) = parse_custom_formula_value(item) {
+                            parsed_names.insert(pkg.full_name.clone());
+                            parsed_names.insert(pkg.name.clone());
+                            packages.push(pkg);
+                        }
                     }
                 }
             }
         }
+
+        for (full, tap) in formula_entries {
+            let short = full.rsplit('/').next().unwrap_or(&full).to_string();
+            if !parsed_names.contains(&full) && !parsed_names.contains(&short) {
+                packages.push(Package {
+                    display_name: short.clone(),
+                    name: short,
+                    full_name: full,
+                    kind: PackageKind::Formula,
+                    installed_version: None,
+                    stable_version: None,
+                    description: Some(format!("Formula from {tap}")),
+                    homepage: tap_repo_url(&tap),
+                    source_url: tap_repo_url(&tap),
+                    upstream_url: None,
+                    license: None,
+                    tap,
+                    outdated: false,
+                    pinned: false,
+                    installed_on_request: false,
+                    installed_as_dependency: false,
+                    deprecated: false,
+                    disabled: false,
+                    linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
+                    dependencies: Vec::new(),
+                    conflicts_with: Vec::new(),
+                });
+            }
+        }
     }
 
-    if !cask_tokens.is_empty() {
+    if !cask_entries.is_empty() {
         let mut args = vec![
             "info".to_string(),
             "--json=v2".to_string(),
             "--cask".to_string(),
         ];
-        args.extend(cask_tokens);
+        args.extend(cask_entries.iter().map(|(n, _)| n.clone()));
+        let mut parsed_tokens = std::collections::HashSet::new();
+
         if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
-            if out.status.success() {
-                if let Ok(parsed) = serde_json::from_slice::<BrewInfoV2>(&out.stdout) {
-                    for c in parsed.casks {
-                        let display_name =
-                            c.name.first().cloned().unwrap_or_else(|| c.token.clone());
-                        let source_url = tap_repo_url(&c.tap);
-                        packages.push(Package {
-                            name: c.token.clone(),
-                            full_name: c.token,
-                            display_name,
-                            kind: PackageKind::Cask,
-                            installed_version: None,
-                            stable_version: c.version,
-                            description: c.desc,
-                            homepage: c.homepage,
-                            source_url,
-                            upstream_url: None,
-                            license: None,
-                            tap: c.tap,
-                            outdated: false,
-                            pinned: false,
-                            installed_on_request: false,
-                            installed_as_dependency: false,
-                            deprecated: c.deprecated,
-                            disabled: c.disabled,
-                            linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
-                            dependencies: Vec::new(),
-                            conflicts_with: Vec::new(),
-                        });
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                if let Some(arr) = val.get("casks").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        if let Some(pkg) = parse_custom_cask_value(item) {
+                            parsed_tokens.insert(pkg.full_name.clone());
+                            parsed_tokens.insert(pkg.name.clone());
+                            packages.push(pkg);
+                        }
                     }
                 }
+            }
+        }
+
+        for (full, tap) in cask_entries {
+            let short = full.rsplit('/').next().unwrap_or(&full).to_string();
+            if !parsed_tokens.contains(&full) && !parsed_tokens.contains(&short) {
+                packages.push(Package {
+                    display_name: short.clone(),
+                    name: short,
+                    full_name: full,
+                    kind: PackageKind::Cask,
+                    installed_version: None,
+                    stable_version: None,
+                    description: Some(format!("Cask from {tap}")),
+                    homepage: tap_repo_url(&tap),
+                    source_url: tap_repo_url(&tap),
+                    upstream_url: None,
+                    license: None,
+                    tap,
+                    outdated: false,
+                    pinned: false,
+                    installed_on_request: false,
+                    installed_as_dependency: false,
+                    deprecated: false,
+                    disabled: false,
+                    linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
+                    dependencies: Vec::new(),
+                    conflicts_with: Vec::new(),
+                });
             }
         }
     }
 
     packages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(packages)
+}
+
+fn parse_custom_formula_value(v: &serde_json::Value) -> Option<Package> {
+    let name = v.get("name")?.as_str()?.to_string();
+    let full_name = v
+        .get("full_name")
+        .and_then(|x| x.as_str())
+        .unwrap_or(&name)
+        .to_string();
+    let tap = v
+        .get("tap")
+        .and_then(|x| x.as_str())
+        .unwrap_or("custom")
+        .to_string();
+    let license = v
+        .get("license")
+        .and_then(|l| l.as_str().map(str::to_string));
+    let deps = v
+        .get("dependencies")
+        .and_then(|d| d.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(Package {
+        display_name: name.clone(),
+        name,
+        full_name,
+        kind: PackageKind::Formula,
+        installed_version: None,
+        stable_version: v
+            .get("versions")
+            .and_then(|x| x.get("stable"))
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        description: v.get("desc").and_then(|x| x.as_str()).map(str::to_string),
+        homepage: v
+            .get("homepage")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        source_url: tap_repo_url(&tap),
+        upstream_url: None,
+        license,
+        tap,
+        outdated: false,
+        pinned: false,
+        installed_on_request: false,
+        installed_as_dependency: false,
+        deprecated: v.get("deprecated").and_then(|x| x.as_bool()).unwrap_or(false),
+        disabled: v.get("disabled").and_then(|x| x.as_bool()).unwrap_or(false),
+        linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
+        dependencies: deps,
+        conflicts_with: Vec::new(),
+    })
+}
+
+fn parse_custom_cask_value(v: &serde_json::Value) -> Option<Package> {
+    let token = v.get("token")?.as_str()?.to_string();
+    let full_name = v
+        .get("full_token")
+        .and_then(|x| x.as_str())
+        .unwrap_or(&token)
+        .to_string();
+    let display_name = v
+        .get("name")
+        .and_then(|x| x.as_array())
+        .and_then(|a| a.first())
+        .and_then(|x| x.as_str())
+        .unwrap_or(&token)
+        .to_string();
+    let tap = v
+        .get("tap")
+        .and_then(|x| x.as_str())
+        .unwrap_or("custom")
+        .to_string();
+    Some(Package {
+        name: token,
+        full_name,
+        display_name,
+        kind: PackageKind::Cask,
+        installed_version: None,
+        stable_version: v.get("version").and_then(|x| x.as_str()).map(str::to_string),
+        description: v.get("desc").and_then(|x| x.as_str()).map(str::to_string),
+        homepage: v
+            .get("homepage")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        source_url: tap_repo_url(&tap),
+        upstream_url: v.get("url").and_then(|x| x.as_str()).map(str::to_string),
+        license: None,
+        tap,
+        outdated: false,
+        pinned: false,
+        installed_on_request: false,
+        installed_as_dependency: false,
+        deprecated: v.get("deprecated").and_then(|x| x.as_bool()).unwrap_or(false),
+        disabled: v.get("disabled").and_then(|x| x.as_bool()).unwrap_or(false),
+        linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
+        dependencies: Vec::new(),
+        conflicts_with: Vec::new(),
+    })
 }
 
 fn tap_repo_url(tap: &str) -> Option<String> {

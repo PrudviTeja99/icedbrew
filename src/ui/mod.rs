@@ -463,8 +463,13 @@ impl BrewLinuxApp {
                 Task::none()
             }
             Message::CustomTapPackagesLoaded(res) => {
-                if let Ok(pkgs) = res {
-                    self.custom_tap_packages = pkgs;
+                match res {
+                    Ok(pkgs) => {
+                        self.custom_tap_packages = pkgs;
+                    }
+                    Err(e) => {
+                        self.status_banner = Some(format!("Tap load error: {e}"));
+                    }
                 }
                 Task::none()
             }
