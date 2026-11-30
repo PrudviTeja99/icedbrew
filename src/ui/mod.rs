@@ -2394,12 +2394,16 @@ impl BrewLinuxApp {
                         .spacing(8)
                         .align_y(Alignment::Center),
                     ]
-                    .spacing(4),
-                    horizontal_space(),
-                    button(text("Close").size(12))
-                        .style(theme::secondary_button_style(dark))
-                        .padding([5, 10])
-                        .on_press(Message::CloseDetail),
+                    .spacing(4)
+                    .width(Length::Fill),
+                    button(
+                        text("Close")
+                            .size(12)
+                            .wrapping(text::Wrapping::None)
+                    )
+                    .style(theme::secondary_button_style(dark))
+                    .padding([5, 10])
+                    .on_press(Message::CloseDetail),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Start),
