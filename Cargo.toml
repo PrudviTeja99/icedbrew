@@ -1,6 +1,6 @@
 [package]
 name = "icedbrew"
-version = "0.1.20"
+version = "0.1.21"
 edition = "2021"
 description = "A fast, universal Linux GUI manager for Homebrew formulae and Linux casks"
 license = "MIT"
