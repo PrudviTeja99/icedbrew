@@ -336,6 +336,7 @@ impl BrewLinuxApp {
                     Ok(pkgs) => {
                         self.installed_error = None;
                         self.installed = pkgs;
+                        return self.prefetch_installed_icons();
                     }
                     Err(e) => {
                         self.installed_error = Some(e);
@@ -345,6 +346,11 @@ impl BrewLinuxApp {
             }
             Message::SelectTab(tab) => {
                 self.tab = tab;
+                if tab == SidebarTab::Discover {
+                    return self.prefetch_visible_discover_icons();
+                } else if tab == SidebarTab::Library {
+                    return self.prefetch_installed_icons();
+                }
                 Task::none()
             }
             Message::BrowseLinuxCasks => {
@@ -361,13 +367,13 @@ impl BrewLinuxApp {
             Message::KindFilterChanged(kf) => {
                 self.kind_filter = kf;
                 self.discover_limit = PAGE_SIZE;
-                Task::none()
+                self.prefetch_visible_discover_icons()
             }
             Message::ArchFilterChanged(af) => {
                 self.arch_filter = af;
                 self.discover_limit = PAGE_SIZE;
                 self.save_config();
-                Task::none()
+                self.prefetch_visible_discover_icons()
             }
             Message::LibraryScopeChanged(scope) => {
                 self.library_scope = scope;
@@ -694,11 +700,27 @@ impl BrewLinuxApp {
         ))
     }
 
+    fn prefetch_installed_icons(&mut self) -> Task<Message> {
+        let candidates: Vec<(String, PackageKind, Option<String>)> = self
+            .installed
+            .iter()
+            .take(48)
+            .map(|p| (p.name.clone(), p.kind, p.homepage.clone()))
+            .collect();
+        let mut tasks = Vec::new();
+        for (name, kind, hp) in candidates {
+            if let Some(t) = self.spawn_icon_fetch(name, kind, hp) {
+                tasks.push(t);
+            }
+        }
+        Task::batch(tasks)
+    }
+
     fn prefetch_cask_icons(&mut self) -> Task<Message> {
         let mut candidates: Vec<(String, PackageKind, Option<String>)> = self
             .installed
             .iter()
-            .filter(|p| p.kind == PackageKind::Cask)
+            .take(48)
             .map(|p| (p.name.clone(), p.kind, p.homepage.clone()))
             .collect();
 
@@ -726,20 +748,26 @@ impl BrewLinuxApp {
             return Task::none();
         };
         let q = self.search_query.trim();
-        let mut candidates: Vec<(String, PackageKind, Option<String>)> = Vec::new();
-        for pkg in self
+        let mut scored: Vec<(u8, &Package)> = self
             .custom_tap_packages
             .iter()
             .chain(cat.packages.iter())
-            .filter(|p| p.kind == PackageKind::Cask)
             .filter(|p| self.kind_filter.matches(p.kind))
             .filter(|p| self.arch_filter.matches(&p.linux_arches))
             .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
-            .filter(|p| crate::types::search_score(p, q).is_some())
-            .take(36)
-        {
-            candidates.push((pkg.name.clone(), pkg.kind, pkg.homepage.clone()));
+            .filter_map(|p| crate::types::search_score(p, q).map(|s| (s, p)))
+            .collect();
+        if !q.is_empty() {
+            scored.sort_by(|(sa, a), (sb, b)| {
+                sa.cmp(sb)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
         }
+        let candidates: Vec<(String, PackageKind, Option<String>)> = scored
+            .into_iter()
+            .take(36)
+            .map(|(_, pkg)| (pkg.name.clone(), pkg.kind, pkg.homepage.clone()))
+            .collect();
         let mut tasks = Vec::new();
         for (name, kind, hp) in candidates {
             if let Some(t) = self.spawn_icon_fetch(name, kind, hp) {
@@ -756,7 +784,6 @@ impl BrewLinuxApp {
         let candidates: Vec<(String, PackageKind, Option<String>)> = self
             .custom_tap_packages
             .iter()
-            .filter(|p| p.kind == PackageKind::Cask)
             .take(36)
             .map(|p| (p.name.clone(), p.kind, p.homepage.clone()))
             .collect();

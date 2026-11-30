@@ -23,30 +23,13 @@ impl BrewLinuxApp {
             .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
             .unwrap_or(false);
 
-        let (glyph, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+        let (_, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
             ("C", c.cask, c.cask_soft)
         } else {
             ("F", c.formula, c.formula_soft)
         };
 
-        let icon_box: Element<'a, Message> =
-            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
-                container(image(handle.clone()).width(28).height(28))
-                    .width(34)
-                    .height(34)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(theme::badge_style(kind_bg))
-                    .into()
-            } else {
-                container(text(glyph).size(14).color(kind_fg))
-                    .width(34)
-                    .height(34)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(theme::badge_style(kind_bg))
-                    .into()
-            };
+        let icon_box = self.view_package_icon(pkg, 34.0, 14.0);
 
         let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
         let mut badges = row![
@@ -168,6 +151,43 @@ impl BrewLinuxApp {
         .into()
     }
 
+    pub(super) fn view_package_icon<'a>(
+        &self,
+        pkg: &Package,
+        size: f32,
+        glyph_size: f32,
+    ) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+        let (glyph, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            ("C", c.cask, c.cask_soft)
+        } else {
+            ("F", c.formula, c.formula_soft)
+        };
+
+        if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
+            container(
+                image(handle.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(iced::ContentFit::Contain),
+            )
+            .width(size)
+            .height(size)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into()
+        } else {
+            container(text(glyph).size(glyph_size).color(kind_fg))
+                .width(size)
+                .height(size)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(theme::badge_style(kind_bg))
+                .into()
+        }
+    }
+
     pub(super) fn view_mode_toggle(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         row![
@@ -198,30 +218,13 @@ impl BrewLinuxApp {
             .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
             .unwrap_or(false);
 
-        let (glyph, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+        let (_, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
             ("C", c.cask, c.cask_soft)
         } else {
             ("F", c.formula, c.formula_soft)
         };
 
-        let icon_box: Element<'a, Message> =
-            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
-                container(image(handle.clone()).width(28).height(28))
-                    .width(36)
-                    .height(36)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(theme::badge_style(kind_bg))
-                    .into()
-            } else {
-                container(text(glyph).size(15).color(kind_fg))
-                    .width(36)
-                    .height(36)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(theme::badge_style(kind_bg))
-                    .into()
-            };
+        let icon_box = self.view_package_icon(pkg, 36.0, 15.0);
 
         let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
         let mut badges = row![
@@ -537,25 +540,7 @@ impl BrewLinuxApp {
             }
         }
 
-        let detail_icon: Element<'_, Message> =
-            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
-                container(image(handle.clone()).width(34).height(34))
-                    .width(42)
-                    .height(42)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(theme::badge_style(kind_bg))
-                    .into()
-            } else {
-                let glyph = if pkg.kind == PackageKind::Cask { "C" } else { "F" };
-                container(text(glyph).size(18).color(kind_fg))
-                    .width(42)
-                    .height(42)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center)
-                    .style(theme::badge_style(kind_bg))
-                    .into()
-            };
+        let detail_icon = self.view_package_icon(&pkg, 42.0, 18.0);
 
         let mut col = Column::new()
             .spacing(12)
