@@ -1248,6 +1248,7 @@ impl BrewLinuxApp {
                     text_input("Search Linux formulae & casks...", &self.search_query)
                         .id(text_input::Id::new(SEARCH_INPUT_ID))
                         .on_input(Message::SearchChanged)
+                        .style(theme::text_input_style(dark))
                         .padding(10)
                         .width(Length::Fill),
                 ]
@@ -1272,6 +1273,8 @@ impl BrewLinuxApp {
                         Some(self.arch_filter),
                         Message::ArchFilterChanged,
                     )
+                    .style(theme::pick_list_style(dark))
+                    .menu_style(theme::menu_style(dark))
                     .padding(10),
                 )
             },
@@ -1279,6 +1282,7 @@ impl BrewLinuxApp {
                 kind_tabs,
                 horizontal_space(),
                 checkbox("Hide deprecated/disabled", self.hide_deprecated)
+                    .style(theme::checkbox_style(dark))
                     .on_toggle(Message::ToggleHideDeprecated),
             ]
             .align_y(Alignment::Center),
@@ -1444,6 +1448,7 @@ impl BrewLinuxApp {
                     text_input("Filter installed packages...", &self.search_query)
                         .id(text_input::Id::new(SEARCH_INPUT_ID))
                         .on_input(Message::SearchChanged)
+                        .style(theme::text_input_style(dark))
                         .padding(10)
                         .width(Length::Fill),
                 ]
@@ -1463,6 +1468,8 @@ impl BrewLinuxApp {
                         Some(self.kind_filter),
                         Message::KindFilterChanged,
                     )
+                    .style(theme::pick_list_style(dark))
+                    .menu_style(theme::menu_style(dark))
                     .padding(10),
                 )
             },
@@ -1533,6 +1540,7 @@ impl BrewLinuxApp {
             .spacing(3),
             horizontal_space(),
             checkbox("Greedy (casks)", self.greedy_upgrade)
+                .style(theme::checkbox_style(dark))
                 .on_toggle(Message::ToggleGreedyUpgrade),
             button(text("Check Updates").size(13))
                 .style(theme::secondary_button_style(dark))
@@ -1775,7 +1783,9 @@ impl BrewLinuxApp {
                 container(
                     column![
                         text("Appearance").size(16).color(c.text_primary),
-                        checkbox("Dark Mode", self.dark_mode).on_toggle(Message::ToggleDarkMode),
+                        checkbox("Dark Mode", self.dark_mode)
+                            .style(theme::checkbox_style(dark))
+                            .on_toggle(Message::ToggleDarkMode),
                     ]
                     .spacing(8)
                 )
@@ -1790,6 +1800,7 @@ impl BrewLinuxApp {
                             "Auto-refresh catalog on startup if older than 24h",
                             self.auto_refresh_catalog
                         )
+                        .style(theme::checkbox_style(dark))
                         .on_toggle(Message::ToggleAutoRefreshCatalog),
                         button(text("Refresh Catalog from formulae.brew.sh").size(13))
                             .style(theme::secondary_button_style(dark))
@@ -1833,6 +1844,7 @@ impl BrewLinuxApp {
                         row![
                             text_input("user/repo (e.g. homebrew/cask-fonts)", &self.tap_input)
                                 .on_input(Message::TapInputChanged)
+                                .style(theme::text_input_style(dark))
                                 .padding(8)
                                 .width(Length::Fill),
                             button(text("Add Tap").size(12))
@@ -1871,6 +1883,7 @@ impl BrewLinuxApp {
                         row![
                             text_input("/home/linuxbrew/.linuxbrew/bin/brew", &self.custom_brew_path)
                                 .on_input(Message::CustomBrewPathChanged)
+                                .style(theme::text_input_style(dark))
                                 .padding(10)
                                 .width(Length::Fill),
                             button(text("Apply").size(13))

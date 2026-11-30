@@ -1,4 +1,5 @@
-use iced::widget::{button, container, scrollable};
+use iced::overlay::menu;
+use iced::widget::{button, checkbox, container, pick_list, scrollable, text_input};
 use iced::{Border, Color, Shadow, Theme, Vector};
 
 pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
@@ -285,6 +286,93 @@ pub fn scrollbar_style(dark: bool) -> impl Fn(&Theme, scrollable::Status) -> scr
             vertical_rail: rail,
             horizontal_rail: rail,
             gap: None,
+        }
+    }
+}
+
+pub fn text_input_style(dark: bool) -> impl Fn(&Theme, text_input::Status) -> text_input::Style {
+    let c = colors(dark);
+    move |_, status| {
+        let border_color = match status {
+            text_input::Status::Focused => c.accent,
+            text_input::Status::Hovered => c.text_muted,
+            _ => c.border,
+        };
+        text_input::Style {
+            background: c.bg_card.into(),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            icon: c.text_muted,
+            placeholder: c.text_muted,
+            value: c.text_primary,
+            selection: c.accent_soft,
+        }
+    }
+}
+
+pub fn pick_list_style(dark: bool) -> impl Fn(&Theme, pick_list::Status) -> pick_list::Style {
+    let c = colors(dark);
+    move |_, status| {
+        let border_color = match status {
+            pick_list::Status::Opened => c.accent,
+            pick_list::Status::Hovered => c.text_muted,
+            _ => c.border,
+        };
+        pick_list::Style {
+            text_color: c.text_primary,
+            placeholder_color: c.text_muted,
+            handle_color: c.text_muted,
+            background: c.bg_card.into(),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+        }
+    }
+}
+
+pub fn menu_style(dark: bool) -> impl Fn(&Theme) -> menu::Style {
+    let c = colors(dark);
+    move |_| menu::Style {
+        background: c.bg_card.into(),
+        border: Border {
+            color: c.border,
+            width: 1.0,
+            radius: 8.0.into(),
+        },
+        text_color: c.text_primary,
+        selected_text_color: rgb8(17, 24, 39),
+        selected_background: c.accent.into(),
+    }
+}
+
+pub fn checkbox_style(dark: bool) -> impl Fn(&Theme, checkbox::Status) -> checkbox::Style {
+    let c = colors(dark);
+    move |_, status| {
+        let (is_checked, hovered) = match status {
+            checkbox::Status::Active { is_checked } => (is_checked, false),
+            checkbox::Status::Hovered { is_checked } => (is_checked, true),
+            checkbox::Status::Disabled { is_checked } => (is_checked, false),
+        };
+        checkbox::Style {
+            background: if is_checked { c.accent } else { c.bg_card }.into(),
+            icon_color: rgb8(17, 24, 39),
+            border: Border {
+                color: if is_checked {
+                    c.accent
+                } else if hovered {
+                    c.text_muted
+                } else {
+                    c.border
+                },
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            text_color: Some(c.text_primary),
         }
     }
 }
