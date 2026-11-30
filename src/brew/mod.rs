@@ -304,7 +304,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<CustomTapRe
                     stable_version: rb.version,
                     description: rb.desc,
                     homepage: rb.homepage.or_else(|| tap_repo_url(&tap)),
-                    source_url: tap_repo_url(&tap),
+                    source_url: tap_file_url(&tap, rb.rel_path.as_deref()),
                     upstream_url: rb.url,
                     license: rb.license,
                     tap,
@@ -365,7 +365,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<CustomTapRe
                     stable_version: rb.version,
                     description: rb.desc,
                     homepage: rb.homepage.or_else(|| tap_repo_url(&tap)),
-                    source_url: tap_repo_url(&tap),
+                    source_url: tap_file_url(&tap, rb.rel_path.as_deref()),
                     upstream_url: rb.url,
                     license: None,
                     tap: tap.clone(),
@@ -414,6 +414,7 @@ fn parse_custom_formula_value(v: &serde_json::Value) -> Option<Package> {
                 .collect()
         })
         .unwrap_or_default();
+    let ruby_source_path = v.get("ruby_source_path").and_then(|x| x.as_str());
     Some(Package {
         display_name: name.clone(),
         name,
@@ -430,7 +431,7 @@ fn parse_custom_formula_value(v: &serde_json::Value) -> Option<Package> {
             .get("homepage")
             .and_then(|x| x.as_str())
             .map(str::to_string),
-        source_url: tap_repo_url(&tap),
+        source_url: tap_file_url(&tap, ruby_source_path),
         upstream_url: None,
         license,
         tap,
@@ -465,6 +466,7 @@ fn parse_custom_cask_value(v: &serde_json::Value) -> Option<Package> {
         .and_then(|x| x.as_str())
         .unwrap_or("custom")
         .to_string();
+    let ruby_source_path = v.get("ruby_source_path").and_then(|x| x.as_str());
     Some(Package {
         name: token,
         full_name,
@@ -477,7 +479,7 @@ fn parse_custom_cask_value(v: &serde_json::Value) -> Option<Package> {
             .get("homepage")
             .and_then(|x| x.as_str())
             .map(str::to_string),
-        source_url: tap_repo_url(&tap),
+        source_url: tap_file_url(&tap, ruby_source_path),
         upstream_url: v.get("url").and_then(|x| x.as_str()).map(str::to_string),
         license: None,
         tap,
@@ -495,6 +497,7 @@ fn parse_custom_cask_value(v: &serde_json::Value) -> Option<Package> {
 
 #[derive(Default)]
 struct RbMetadata {
+    rel_path: Option<String>,
     display_name: Option<String>,
     desc: Option<String>,
     homepage: Option<String>,
@@ -506,23 +509,30 @@ struct RbMetadata {
 fn parse_rb_metadata(tap_path: &str, kind: PackageKind, short_name: &str) -> Option<RbMetadata> {
     let base = Path::new(tap_path);
     let first_char = short_name.chars().next().unwrap_or('a').to_string();
-    let candidates = match kind {
+    let rel_candidates = match kind {
         PackageKind::Formula => vec![
-            base.join("Formula").join(format!("{short_name}.rb")),
-            base.join("Formula").join(&first_char).join(format!("{short_name}.rb")),
-            base.join(format!("{short_name}.rb")),
+            format!("Formula/{short_name}.rb"),
+            format!("Formula/{first_char}/{short_name}.rb"),
+            format!("{short_name}.rb"),
         ],
         PackageKind::Cask => vec![
-            base.join("Casks").join(format!("{short_name}.rb")),
-            base.join("Casks").join(&first_char).join(format!("{short_name}.rb")),
+            format!("Casks/{short_name}.rb"),
+            format!("Casks/{first_char}/{short_name}.rb"),
         ],
     };
 
-    let content = candidates
+    let (rel_path, content) = rel_candidates
         .into_iter()
-        .find_map(|p| std::fs::read_to_string(p).ok())?;
+        .find_map(|rel| {
+            std::fs::read_to_string(base.join(&rel))
+                .ok()
+                .map(|c| (rel, c))
+        })?;
 
-    let mut meta = RbMetadata::default();
+    let mut meta = RbMetadata {
+        rel_path: Some(rel_path),
+        ..Default::default()
+    };
     for line in content.lines() {
         let trimmed = line.trim();
         if meta.display_name.is_none() {
@@ -577,6 +587,15 @@ fn extract_rb_string_arg(line: &str, key: &str) -> Option<String> {
     let inner = &rest[1..];
     let end = inner.find(quote)?;
     Some(inner[..end].to_string())
+}
+
+fn tap_file_url(tap: &str, rel_path: Option<&str>) -> Option<String> {
+    let repo_url = tap_repo_url(tap)?;
+    if let Some(rel) = rel_path.map(|s| s.trim_start_matches('/')).filter(|s| !s.is_empty()) {
+        Some(format!("{repo_url}/blob/HEAD/{rel}"))
+    } else {
+        Some(repo_url)
+    }
 }
 
 fn tap_repo_url(tap: &str) -> Option<String> {
