@@ -351,12 +351,12 @@ impl BrewLinuxApp {
                 self.tab = SidebarTab::Discover;
                 self.kind_filter = KindFilter::Casks;
                 self.discover_limit = PAGE_SIZE;
-                Task::none()
+                self.prefetch_visible_discover_icons()
             }
             Message::SearchChanged(q) => {
                 self.search_query = q;
                 self.discover_limit = PAGE_SIZE;
-                Task::none()
+                self.prefetch_visible_discover_icons()
             }
             Message::KindFilterChanged(kf) => {
                 self.kind_filter = kf;
@@ -399,7 +399,7 @@ impl BrewLinuxApp {
             }
             Message::ShowMoreDiscover => {
                 self.discover_limit += PAGE_SIZE;
-                Task::none()
+                self.prefetch_visible_discover_icons()
             }
             Message::SelectPackage(name, kind) => {
                 self.selected_package = Some((name.clone(), kind));
@@ -674,79 +674,118 @@ impl BrewLinuxApp {
         cfg.save();
     }
 
+    fn spawn_icon_fetch(
+        &mut self,
+        name: String,
+        kind: PackageKind,
+        homepage: Option<String>,
+    ) -> Option<Task<Message>> {
+        if kind != PackageKind::Cask && homepage.is_none() {
+            return None;
+        }
+        let key = (name.clone(), kind);
+        if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
+            return None;
+        }
+        self.icon_inflight.insert(key);
+        Some(Task::perform(
+            icons::fetch_and_cache_icon(name, kind, homepage),
+            Message::IconFetched,
+        ))
+    }
+
     fn prefetch_cask_icons(&mut self) -> Task<Message> {
+        let mut candidates: Vec<(String, PackageKind, Option<String>)> = self
+            .installed
+            .iter()
+            .filter(|p| p.kind == PackageKind::Cask)
+            .map(|p| (p.name.clone(), p.kind, p.homepage.clone()))
+            .collect();
+
+        if let Some(cat) = &self.catalog {
+            candidates.extend(
+                cat.packages
+                    .iter()
+                    .filter(|p| p.kind == PackageKind::Cask && !p.deprecated && !p.disabled)
+                    .take(48)
+                    .map(|p| (p.name.clone(), p.kind, p.homepage.clone())),
+            );
+        }
+
+        let mut tasks = Vec::new();
+        for (name, kind, hp) in candidates {
+            if let Some(t) = self.spawn_icon_fetch(name, kind, hp) {
+                tasks.push(t);
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn prefetch_visible_discover_icons(&mut self) -> Task<Message> {
         let Some(cat) = &self.catalog else {
             return Task::none();
         };
-        let mut tasks = Vec::new();
-        for pkg in cat
-            .packages
+        let q = self.search_query.trim();
+        let mut candidates: Vec<(String, PackageKind, Option<String>)> = Vec::new();
+        for pkg in self
+            .custom_tap_packages
             .iter()
-            .filter(|p| p.kind == PackageKind::Cask && !p.deprecated && !p.disabled)
-            .take(8)
+            .chain(cat.packages.iter())
+            .filter(|p| p.kind == PackageKind::Cask)
+            .filter(|p| self.kind_filter.matches(p.kind))
+            .filter(|p| self.arch_filter.matches(&p.linux_arches))
+            .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
+            .filter(|p| crate::types::search_score(p, q).is_some())
+            .take(36)
         {
-            let key = (pkg.name.clone(), pkg.kind);
-            if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
-                continue;
-            }
-            if let Some(hp) = pkg.homepage.clone() {
-                self.icon_inflight.insert(key);
-                let name = pkg.name.clone();
-                let kind = pkg.kind;
-                tasks.push(Task::perform(
-                    icons::fetch_and_cache_icon(name, kind, hp),
-                    Message::IconFetched,
-                ));
+            candidates.push((pkg.name.clone(), pkg.kind, pkg.homepage.clone()));
+        }
+        let mut tasks = Vec::new();
+        for (name, kind, hp) in candidates {
+            if let Some(t) = self.spawn_icon_fetch(name, kind, hp) {
+                tasks.push(t);
+                if tasks.len() >= 24 {
+                    break;
+                }
             }
         }
         Task::batch(tasks)
     }
 
     fn prefetch_custom_tap_icons(&mut self) -> Task<Message> {
+        let candidates: Vec<(String, PackageKind, Option<String>)> = self
+            .custom_tap_packages
+            .iter()
+            .filter(|p| p.kind == PackageKind::Cask)
+            .take(36)
+            .map(|p| (p.name.clone(), p.kind, p.homepage.clone()))
+            .collect();
         let mut tasks = Vec::new();
-        for pkg in self.custom_tap_packages.iter().take(24) {
-            let key = (pkg.name.clone(), pkg.kind);
-            if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
-                continue;
-            }
-            if let Some(hp) = pkg.homepage.clone() {
-                self.icon_inflight.insert(key);
-                let name = pkg.name.clone();
-                let kind = pkg.kind;
-                tasks.push(Task::perform(
-                    icons::fetch_and_cache_icon(name, kind, hp),
-                    Message::IconFetched,
-                ));
+        for (name, kind, hp) in candidates {
+            if let Some(t) = self.spawn_icon_fetch(name, kind, hp) {
+                tasks.push(t);
             }
         }
         Task::batch(tasks)
     }
 
     fn fetch_icon_for_package(&mut self, name: String, kind: PackageKind) -> Task<Message> {
-        let key = (name.clone(), kind);
-        if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
-            return Task::none();
-        }
-        let homepage = self
-            .resolve_selected()
-            .and_then(|p| p.homepage)
-            .or_else(|| {
-                self.catalog.as_ref().and_then(|cat| {
-                    cat.packages
-                        .iter()
-                        .find(|p| p.name == name && p.kind == kind)
-                        .and_then(|p| p.homepage.clone())
-                })
-            });
+        let selected = self.resolve_selected();
+        let token = selected
+            .as_ref()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| name.rsplit('/').next().unwrap_or(&name).to_string());
+        let homepage = selected.and_then(|p| p.homepage).or_else(|| {
+            self.catalog.as_ref().and_then(|cat| {
+                cat.packages
+                    .iter()
+                    .find(|p| p.name == token && p.kind == kind)
+                    .and_then(|p| p.homepage.clone())
+            })
+        });
 
-        let Some(hp) = homepage else {
-            return Task::none();
-        };
-        self.icon_inflight.insert(key);
-        Task::perform(
-            icons::fetch_and_cache_icon(name, kind, hp),
-            Message::IconFetched,
-        )
+        self.spawn_icon_fetch(token, kind, homepage)
+            .unwrap_or_else(Task::none)
     }
 
     fn refresh_installed_task(&mut self) -> Task<Message> {
