@@ -220,6 +220,7 @@ pub async fn fetch_taps(brew_path: PathBuf) -> Result<Vec<String>, String> {
     Ok(taps)
 }
 
+#[derive(Debug, Clone)]
 pub struct CustomTapResult {
     pub packages: Vec<Package>,
     pub untrusted_taps: std::collections::HashSet<String>,
