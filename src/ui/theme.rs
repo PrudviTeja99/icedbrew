@@ -236,15 +236,29 @@ pub fn accent_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> but
 pub fn secondary_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     let c = colors(dark);
     move |_, status| {
-        let bg = match status {
-            button::Status::Hovered => c.bg_card_hover,
-            _ => c.bg_card,
+        let (bg, border_color) = match status {
+            button::Status::Hovered => (
+                if dark {
+                    rgb8(46, 56, 76)
+                } else {
+                    rgb8(226, 232, 240)
+                },
+                c.text_muted,
+            ),
+            _ => (
+                if dark {
+                    rgb8(34, 42, 58)
+                } else {
+                    rgb8(241, 245, 249)
+                },
+                c.border,
+            ),
         };
         button::Style {
             background: Some(bg.into()),
             text_color: c.text_primary,
             border: Border {
-                color: c.border,
+                color: border_color,
                 width: 1.0,
                 radius: 8.0.into(),
             },
@@ -299,7 +313,7 @@ pub fn text_input_style(dark: bool) -> impl Fn(&Theme, text_input::Status) -> te
             _ => c.border,
         };
         text_input::Style {
-            background: c.bg_card.into(),
+            background: (if dark { c.bg_canvas } else { rgb8(248, 250, 252) }).into(),
             border: Border {
                 color: border_color,
                 width: 1.0,
