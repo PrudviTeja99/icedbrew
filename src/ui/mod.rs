@@ -80,6 +80,7 @@ pub enum Message {
     CustomTapPackagesLoaded(Result<Vec<Package>, String>),
     TapInputChanged(String),
     AddTap,
+    TrustTap(String),
     RemoveTap(String),
     RefreshInstalled,
     RefreshCatalog,
@@ -485,6 +486,7 @@ impl BrewLinuxApp {
                 self.tap_input.clear();
                 self.spawn_brew_job(vec!["tap".to_string(), tap])
             }
+            Message::TrustTap(tap) => self.spawn_brew_job(vec!["trust".to_string(), tap]),
             Message::RemoveTap(tap) => self.spawn_brew_job(vec!["untap".to_string(), tap]),
             Message::RefreshInstalled => self.refresh_installed_task(),
             Message::RefreshCatalog => {
@@ -1888,16 +1890,27 @@ impl BrewLinuxApp {
                         {
                             let mut taps_col = Column::new().spacing(6);
                             for tap in &self.taps {
-                                taps_col = taps_col.push(
-                                    row![
-                                        text(tap.clone()).size(12).color(c.text_primary).width(Length::Fill),
-                                        button(text("Untap").size(11))
+                                let is_official = tap == "homebrew/core" || tap == "homebrew/cask";
+                                let mut tap_row = row![
+                                    text(tap.clone()).size(12).color(c.text_primary).width(Length::Fill),
+                                ]
+                                .spacing(6)
+                                .align_y(Alignment::Center);
+                                if !is_official {
+                                    tap_row = tap_row.push(
+                                        button(text("Trust").size(11))
                                             .style(theme::secondary_button_style(dark))
                                             .padding([4, 10])
-                                            .on_press(Message::RemoveTap(tap.clone())),
-                                    ]
-                                    .align_y(Alignment::Center),
+                                            .on_press(Message::TrustTap(tap.clone())),
+                                    );
+                                }
+                                tap_row = tap_row.push(
+                                    button(text("Untap").size(11))
+                                        .style(theme::secondary_button_style(dark))
+                                        .padding([4, 10])
+                                        .on_press(Message::RemoveTap(tap.clone())),
                                 );
+                                taps_col = taps_col.push(tap_row);
                             }
                             taps_col
                         },
