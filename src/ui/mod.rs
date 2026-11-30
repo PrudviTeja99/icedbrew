@@ -64,6 +64,7 @@ pub enum Message {
     SelectPackage(String, PackageKind),
     CloseDetail,
     InstallPackage(String, PackageKind),
+    ReinstallPackage(String, PackageKind),
     RequestUninstall(String, PackageKind),
     CancelUninstall,
     ToggleUninstallZap(bool),
@@ -398,6 +399,13 @@ impl BrewLinuxApp {
             Message::InstallPackage(name, kind) => {
                 self.spawn_brew_job(vec![
                     "install".to_string(),
+                    kind.brew_flag().to_string(),
+                    name,
+                ])
+            }
+            Message::ReinstallPackage(name, kind) => {
+                self.spawn_brew_job(vec![
+                    "reinstall".to_string(),
                     kind.brew_flag().to_string(),
                     name,
                 ])
@@ -2256,6 +2264,17 @@ impl BrewLinuxApp {
                             )),
                     );
                 }
+                let target_name = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                    pkg.full_name.clone()
+                } else {
+                    pkg.name.clone()
+                };
+                actions = actions.push(
+                    button(text("Reinstall").size(13))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([8, 14])
+                        .on_press(Message::ReinstallPackage(target_name, pkg.kind)),
+                );
                 actions = actions.push(
                     button(text("Uninstall").size(13))
                         .style(button::danger)
