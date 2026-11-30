@@ -502,6 +502,7 @@ impl BrewLinuxApp {
                     Ok(data) => {
                         self.custom_tap_packages = data.packages;
                         self.untrusted_taps = data.untrusted_taps;
+                        return self.prefetch_custom_tap_icons();
                     }
                     Err(e) => {
                         self.status_banner = Some(format!("Tap load error: {e}"));
@@ -667,6 +668,26 @@ impl BrewLinuxApp {
             .filter(|p| p.kind == PackageKind::Cask && !p.deprecated && !p.disabled)
             .take(8)
         {
+            let key = (pkg.name.clone(), pkg.kind);
+            if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
+                continue;
+            }
+            if let Some(hp) = pkg.homepage.clone() {
+                self.icon_inflight.insert(key);
+                let name = pkg.name.clone();
+                let kind = pkg.kind;
+                tasks.push(Task::perform(
+                    icons::fetch_and_cache_icon(name, kind, hp),
+                    Message::IconFetched,
+                ));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn prefetch_custom_tap_icons(&mut self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        for pkg in self.custom_tap_packages.iter().take(24) {
             let key = (pkg.name.clone(), pkg.kind);
             if self.icon_cache.contains_key(&key) || self.icon_inflight.contains(&key) {
                 continue;
