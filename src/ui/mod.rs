@@ -66,6 +66,7 @@ pub enum Message {
     InstallPackage(String, PackageKind),
     RequestUninstall(String, PackageKind),
     CancelUninstall,
+    ToggleUninstallZap(bool),
     UninstallPackage(String, PackageKind),
     UpgradePackage(String, PackageKind),
     PinPackage(String, PackageKind, bool),
@@ -121,6 +122,7 @@ pub struct BrewLinuxApp {
     discover_limit: usize,
     selected_package: Option<(String, PackageKind)>,
     confirm_uninstall: Option<(String, PackageKind)>,
+    uninstall_zap: bool,
     jobs: Vec<JobOutput>,
     next_job_id: u64,
     stream_tx: Option<mpsc::UnboundedSender<StreamEvent>>,
@@ -165,6 +167,7 @@ impl BrewLinuxApp {
             discover_limit: PAGE_SIZE,
             selected_package: None,
             confirm_uninstall: None,
+            uninstall_zap: false,
             jobs: Vec::new(),
             next_job_id: 1,
             stream_tx: None,
@@ -383,11 +386,13 @@ impl BrewLinuxApp {
             Message::SelectPackage(name, kind) => {
                 self.selected_package = Some((name.clone(), kind));
                 self.confirm_uninstall = None;
+                self.uninstall_zap = false;
                 self.fetch_icon_for_package(name, kind)
             }
             Message::CloseDetail => {
                 self.selected_package = None;
                 self.confirm_uninstall = None;
+                self.uninstall_zap = false;
                 Task::none()
             }
             Message::InstallPackage(name, kind) => {
@@ -399,19 +404,31 @@ impl BrewLinuxApp {
             }
             Message::RequestUninstall(name, kind) => {
                 self.confirm_uninstall = Some((name, kind));
+                self.uninstall_zap = false;
                 Task::none()
             }
             Message::CancelUninstall => {
                 self.confirm_uninstall = None;
+                self.uninstall_zap = false;
+                Task::none()
+            }
+            Message::ToggleUninstallZap(v) => {
+                self.uninstall_zap = v;
                 Task::none()
             }
             Message::UninstallPackage(name, kind) => {
+                let zap = self.uninstall_zap;
                 self.confirm_uninstall = None;
-                self.spawn_brew_job(vec![
+                self.uninstall_zap = false;
+                let mut args = vec![
                     "uninstall".to_string(),
                     kind.brew_flag().to_string(),
-                    name,
-                ])
+                ];
+                if zap && kind == PackageKind::Cask {
+                    args.push("--zap".to_string());
+                }
+                args.push(name);
+                self.spawn_brew_job(args)
             }
             Message::UpgradePackage(name, kind) => {
                 self.spawn_brew_job(vec![
@@ -2182,21 +2199,42 @@ impl BrewLinuxApp {
             .unwrap_or(false);
 
         let mut actions = Row::new().spacing(8);
+        let mut uninstall_confirm_card: Option<Element<'_, Message>> = None;
         if is_installed {
             if confirming_uninstall {
-                actions = actions
-                    .push(
-                        button(text("Confirm Uninstall").size(13))
-                            .style(button::danger)
-                            .padding([8, 14])
-                            .on_press(Message::UninstallPackage(pkg.name.clone(), pkg.kind)),
-                    )
-                    .push(
-                        button(text("Cancel").size(13))
-                            .style(theme::secondary_button_style(dark))
-                            .padding([8, 14])
-                            .on_press(Message::CancelUninstall),
+                let mut confirm_col = column![
+                    text(format!("Uninstall {}?", pkg.display_name))
+                        .size(13)
+                        .color(c.danger),
+                ]
+                .spacing(8);
+                if pkg.kind == PackageKind::Cask {
+                    confirm_col = confirm_col.push(
+                        checkbox("Include --zap (remove leftover files)", self.uninstall_zap)
+                            .style(theme::checkbox_style(dark))
+                            .on_toggle(Message::ToggleUninstallZap),
                     );
+                }
+                confirm_col = confirm_col.push(
+                    row![
+                        button(text("Confirm Uninstall").size(12))
+                            .style(button::danger)
+                            .padding([7, 12])
+                            .on_press(Message::UninstallPackage(pkg.name.clone(), pkg.kind)),
+                        button(text("Cancel").size(12))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([7, 12])
+                            .on_press(Message::CancelUninstall),
+                    ]
+                    .spacing(8),
+                );
+                uninstall_confirm_card = Some(
+                    container(confirm_col)
+                        .padding(12)
+                        .width(Length::Fill)
+                        .style(theme::card_style(dark))
+                        .into(),
+                );
             } else {
                 if is_outdated {
                     actions = actions.push(
@@ -2347,7 +2385,11 @@ impl BrewLinuxApp {
                 .spacing(10)
                 .align_y(Alignment::Start),
             )
-            .push(actions)
+            .push(actions);
+        if let Some(confirm_card) = uninstall_confirm_card {
+            col = col.push(confirm_card);
+        }
+        col = col
             .push(links_row)
             .push(horizontal_rule(1));
 
