@@ -138,7 +138,7 @@ impl LinuxCatalog {
         }
 
         for c in raw_casks {
-            let linux_arches = extract_cask_linux_arches(&c.variations);
+            let linux_arches = extract_cask_linux_arches(&c.variations, c.depends_on.as_ref());
             if linux_arches.is_empty() {
                 continue;
             }
@@ -288,13 +288,24 @@ fn extract_formula_linux_arches(bottle: &Option<RawBottle>) -> Vec<String> {
     arches
 }
 
-fn extract_cask_linux_arches(variations: &Option<HashMap<String, Value>>) -> Vec<String> {
+fn extract_cask_linux_arches(
+    variations: &Option<HashMap<String, Value>>,
+    top_depends_on: Option<&RawCaskDependsOn>,
+) -> Vec<String> {
     let Some(vars) = variations else {
         return Vec::new();
     };
+    let top_has_macos = top_depends_on.is_some_and(|d| d.macos.is_some());
     let mut arches = Vec::new();
-    for key in vars.keys() {
-        if key.contains("linux") {
+    for (key, val) in vars {
+        if !key.contains("linux") {
+            continue;
+        }
+        let var_has_macos = match val.get("depends_on") {
+            Some(dep) => dep.get("macos").is_some(),
+            None => top_has_macos,
+        };
+        if !var_has_macos {
             arches.push(key.clone());
         }
     }
@@ -404,4 +415,5 @@ struct RawCask {
 #[derive(Deserialize)]
 struct RawCaskDependsOn {
     formula: Option<Vec<String>>,
+    macos: Option<Value>,
 }
