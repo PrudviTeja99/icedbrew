@@ -39,6 +39,16 @@ pub struct LinuxCatalog {
 }
 
 impl LinuxCatalog {
+    pub fn is_stale(&self) -> bool {
+        let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&self.as_of) else {
+            return true;
+        };
+        Utc::now()
+            .signed_duration_since(dt.with_timezone(&Utc))
+            .num_hours()
+            >= 24
+    }
+
     pub fn load() -> Result<Self, String> {
         if let Some(dir) = user_catalog_dir() {
             let f_path = dir.join("formula.json.gz");

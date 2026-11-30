@@ -47,6 +47,7 @@ impl LibraryScope {
 pub enum Message {
     CatalogLoaded(Result<LinuxCatalog, String>),
     CatalogRefreshed(Result<LinuxCatalog, String>),
+    CatalogAutoRefreshed(Result<LinuxCatalog, String>),
     EnvProbed(BrewEnvironment),
     InstalledLoaded(Result<Vec<Package>, String>),
     SelectTab(SidebarTab),
@@ -57,6 +58,7 @@ pub enum Message {
     LibraryScopeChanged(LibraryScope),
     ToggleHideDeprecated(bool),
     ToggleGreedyUpgrade(bool),
+    ToggleAutoRefreshCatalog(bool),
     ToggleDarkMode(bool),
     ShowMoreDiscover,
     SelectPackage(String, PackageKind),
@@ -113,6 +115,7 @@ pub struct BrewLinuxApp {
     library_scope: LibraryScope,
     hide_deprecated: bool,
     greedy_upgrade: bool,
+    auto_refresh_catalog: bool,
     discover_limit: usize,
     selected_package: Option<(String, PackageKind)>,
     confirm_uninstall: Option<(String, PackageKind)>,
@@ -154,6 +157,7 @@ impl BrewLinuxApp {
             library_scope: LibraryScope::All,
             hide_deprecated: cfg.hide_deprecated,
             greedy_upgrade: cfg.greedy_upgrade,
+            auto_refresh_catalog: cfg.auto_refresh_catalog,
             discover_limit: PAGE_SIZE,
             selected_package: None,
             confirm_uninstall: None,
@@ -247,7 +251,30 @@ impl BrewLinuxApp {
                     self.refresh_installed_task()
                 }
             },
-            Message::CatalogLoaded(res) | Message::CatalogRefreshed(res) => {
+            Message::CatalogLoaded(res) => {
+                self.catalog_loading = false;
+                match res {
+                    Ok(cat) => {
+                        self.catalog_error = None;
+                        let stale = cat.is_stale();
+                        self.catalog = Some(cat);
+                        let icon_task = self.prefetch_cask_icons();
+                        if self.auto_refresh_catalog && stale {
+                            let refresh_task = Task::perform(
+                                catalog::refresh_catalog_from_network(),
+                                Message::CatalogAutoRefreshed,
+                            );
+                            return Task::batch([icon_task, refresh_task]);
+                        }
+                        return icon_task;
+                    }
+                    Err(e) => {
+                        self.catalog_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Message::CatalogRefreshed(res) => {
                 self.catalog_loading = false;
                 match res {
                     Ok(cat) => {
@@ -258,6 +285,14 @@ impl BrewLinuxApp {
                     Err(e) => {
                         self.catalog_error = Some(e);
                     }
+                }
+                Task::none()
+            }
+            Message::CatalogAutoRefreshed(res) => {
+                if let Ok(cat) = res {
+                    self.catalog = Some(cat);
+                    self.status_banner = Some("Catalog auto-refreshed".to_string());
+                    return self.prefetch_cask_icons();
                 }
                 Task::none()
             }
@@ -315,6 +350,11 @@ impl BrewLinuxApp {
             }
             Message::ToggleGreedyUpgrade(v) => {
                 self.greedy_upgrade = v;
+                self.save_config();
+                Task::none()
+            }
+            Message::ToggleAutoRefreshCatalog(v) => {
+                self.auto_refresh_catalog = v;
                 self.save_config();
                 Task::none()
             }
@@ -558,6 +598,7 @@ impl BrewLinuxApp {
             arch_filter: String::new(),
             hide_deprecated: self.hide_deprecated,
             greedy_upgrade: self.greedy_upgrade,
+            auto_refresh_catalog: self.auto_refresh_catalog,
             custom_brew_path: self.custom_brew_path.clone(),
         };
         cfg.set_arch_filter(self.arch_filter);
@@ -1745,6 +1786,11 @@ impl BrewLinuxApp {
                     column![
                         text("Linux Catalog").size(16).color(c.text_primary),
                         text(catalog_info).size(13).color(c.text_muted),
+                        checkbox(
+                            "Auto-refresh catalog on startup if older than 24h",
+                            self.auto_refresh_catalog
+                        )
+                        .on_toggle(Message::ToggleAutoRefreshCatalog),
                         button(text("Refresh Catalog from formulae.brew.sh").size(13))
                             .style(theme::secondary_button_style(dark))
                             .padding([8, 14])
