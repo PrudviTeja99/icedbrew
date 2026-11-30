@@ -961,7 +961,7 @@ impl BrewLinuxApp {
                         text("Running Task").size(11).color(c.accent),
                         text(&running_job.command).size(11).color(c.text_primary),
                         progress_bar(0.0..=1.0, running_job.progress)
-                            .height(6)
+                            .girth(6)
                             .style(theme::progress_bar_style(dark)),
                         text(&running_job.stage).size(10).color(c.text_muted),
                         button(text("View Console →").size(11))
@@ -1752,9 +1752,9 @@ impl BrewLinuxApp {
                             .align_y(Alignment::Center),
                             row![
                                 progress_bar(0.0..=1.0, job.progress)
-                                    .height(8)
-                                    .style(theme::progress_bar_style(dark))
-                                    .width(Length::Fill),
+                                    .girth(8)
+                                    .length(Length::Fill)
+                                    .style(theme::progress_bar_style(dark)),
                                 text(&job.stage).size(11).color(c.text_muted),
                             ]
                             .spacing(10)
@@ -2351,7 +2351,7 @@ impl BrewLinuxApp {
                     column![
                         text(&active_job.stage).size(12).color(c.accent),
                         progress_bar(0.0..=1.0, active_job.progress)
-                            .height(7)
+                            .girth(7)
                             .style(theme::progress_bar_style(dark)),
                     ]
                     .spacing(6),
