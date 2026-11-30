@@ -220,6 +220,140 @@ pub async fn fetch_taps(brew_path: PathBuf) -> Result<Vec<String>, String> {
     Ok(taps)
 }
 
+pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<Vec<Package>, String> {
+    let output = brew_command(&brew_path)
+        .args(["tap-info", "--json", "--installed"])
+        .output()
+        .await
+        .map_err(|e| format!("Failed to run brew tap-info: {e}"))?;
+
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+
+    let tap_infos: Vec<TapInfoJson> = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("Failed to parse tap-info JSON: {e}"))?;
+
+    let mut formula_names = Vec::new();
+    let mut cask_tokens = Vec::new();
+
+    for t in tap_infos {
+        if t.name == "homebrew/core" || t.name == "homebrew/cask" {
+            continue;
+        }
+        formula_names.extend(t.formula_names);
+        cask_tokens.extend(t.cask_tokens);
+    }
+
+    if formula_names.is_empty() && cask_tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut packages = Vec::new();
+
+    if !formula_names.is_empty() {
+        let mut args = vec![
+            "info".to_string(),
+            "--json=v2".to_string(),
+            "--formula".to_string(),
+        ];
+        args.extend(formula_names);
+        if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
+            if out.status.success() {
+                if let Ok(parsed) = serde_json::from_slice::<BrewInfoV2>(&out.stdout) {
+                    for f in parsed.formulae {
+                        let source_url = tap_repo_url(&f.tap);
+                        packages.push(Package {
+                            display_name: f.name.clone(),
+                            name: f.name,
+                            full_name: f.full_name,
+                            kind: PackageKind::Formula,
+                            installed_version: None,
+                            stable_version: f.versions.and_then(|v| v.stable),
+                            description: f.desc,
+                            homepage: f.homepage,
+                            source_url,
+                            upstream_url: None,
+                            license: f.license,
+                            tap: f.tap,
+                            outdated: false,
+                            pinned: false,
+                            installed_on_request: false,
+                            installed_as_dependency: false,
+                            deprecated: f.deprecated,
+                            disabled: f.disabled,
+                            linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
+                            dependencies: f.dependencies,
+                            conflicts_with: f.conflicts_with,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if !cask_tokens.is_empty() {
+        let mut args = vec![
+            "info".to_string(),
+            "--json=v2".to_string(),
+            "--cask".to_string(),
+        ];
+        args.extend(cask_tokens);
+        if let Ok(out) = brew_command(&brew_path).args(&args).output().await {
+            if out.status.success() {
+                if let Ok(parsed) = serde_json::from_slice::<BrewInfoV2>(&out.stdout) {
+                    for c in parsed.casks {
+                        let display_name =
+                            c.name.first().cloned().unwrap_or_else(|| c.token.clone());
+                        let source_url = tap_repo_url(&c.tap);
+                        packages.push(Package {
+                            name: c.token.clone(),
+                            full_name: c.token,
+                            display_name,
+                            kind: PackageKind::Cask,
+                            installed_version: None,
+                            stable_version: c.version,
+                            description: c.desc,
+                            homepage: c.homepage,
+                            source_url,
+                            upstream_url: None,
+                            license: None,
+                            tap: c.tap,
+                            outdated: false,
+                            pinned: false,
+                            installed_on_request: false,
+                            installed_as_dependency: false,
+                            deprecated: c.deprecated,
+                            disabled: c.disabled,
+                            linux_arches: vec!["x86_64_linux".to_string(), "arm64_linux".to_string()],
+                            dependencies: Vec::new(),
+                            conflicts_with: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    packages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(packages)
+}
+
+fn tap_repo_url(tap: &str) -> Option<String> {
+    let mut parts = tap.split('/');
+    let user = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let full_repo = if repo.starts_with("homebrew-") {
+        repo.to_string()
+    } else {
+        format!("homebrew-{repo}")
+    };
+    Some(format!("https://github.com/{user}/{full_repo}"))
+}
+
 pub async fn cleanup_dry_run(brew_path: PathBuf) -> Result<String, String> {
     let output = brew_command(&brew_path)
         .args(["cleanup", "-n"])
@@ -292,6 +426,15 @@ pub async fn run_brew_job(
 
     let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
     let _ = tx.send(StreamEvent::Finished(job_id, code));
+}
+
+#[derive(Deserialize)]
+struct TapInfoJson {
+    name: String,
+    #[serde(default)]
+    formula_names: Vec<String>,
+    #[serde(default)]
+    cask_tokens: Vec<String>,
 }
 
 #[derive(Deserialize)]

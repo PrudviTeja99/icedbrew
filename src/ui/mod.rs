@@ -77,6 +77,7 @@ pub enum Message {
     CleanupPreviewLoaded(Result<String, String>),
     ExportBrewfile,
     TapsLoaded(Result<Vec<String>, String>),
+    CustomTapPackagesLoaded(Result<Vec<Package>, String>),
     TapInputChanged(String),
     AddTap,
     RemoveTap(String),
@@ -130,6 +131,7 @@ pub struct BrewLinuxApp {
     update_status: Option<String>,
     appimage_path: Option<PathBuf>,
     taps: Vec<String>,
+    custom_tap_packages: Vec<Package>,
     tap_input: String,
     cleanup_preview: Option<String>,
     icon_cache: HashMap<(String, PackageKind), image::Handle>,
@@ -172,6 +174,7 @@ impl BrewLinuxApp {
             update_status: None,
             appimage_path: updater::appimage_writable_path(),
             taps: Vec::new(),
+            custom_tap_packages: Vec::new(),
             tap_input: String::new(),
             cleanup_preview: None,
             icon_cache: HashMap::new(),
@@ -459,6 +462,12 @@ impl BrewLinuxApp {
                 }
                 Task::none()
             }
+            Message::CustomTapPackagesLoaded(res) => {
+                if let Ok(pkgs) = res {
+                    self.custom_tap_packages = pkgs;
+                }
+                Task::none()
+            }
             Message::TapInputChanged(val) => {
                 self.tap_input = val;
                 Task::none()
@@ -667,8 +676,12 @@ impl BrewLinuxApp {
         };
         self.installed_loading = true;
         let inst = Task::perform(brew::fetch_installed(path.clone()), Message::InstalledLoaded);
-        let taps = Task::perform(brew::fetch_taps(path), Message::TapsLoaded);
-        Task::batch([inst, taps])
+        let taps = Task::perform(brew::fetch_taps(path.clone()), Message::TapsLoaded);
+        let custom = Task::perform(
+            brew::fetch_custom_tap_packages(path),
+            Message::CustomTapPackagesLoaded,
+        );
+        Task::batch([inst, taps, custom])
     }
 
     fn spawn_brew_job(&mut self, args: Vec<String>) -> Task<Message> {
@@ -717,11 +730,17 @@ impl BrewLinuxApp {
 
     fn resolve_selected(&self) -> Option<Package> {
         let (name, kind) = self.selected_package.as_ref()?;
-        let cat_pkg = self.catalog.as_ref().and_then(|cat| {
-            cat.packages
-                .iter()
-                .find(|p| &p.name == name && &p.kind == kind)
-        });
+        let cat_pkg = self
+            .custom_tap_packages
+            .iter()
+            .find(|p| &p.name == name && &p.kind == kind)
+            .or_else(|| {
+                self.catalog.as_ref().and_then(|cat| {
+                    cat.packages
+                        .iter()
+                        .find(|p| &p.name == name && &p.kind == kind)
+                })
+            });
 
         if let Some(inst) = self
             .installed
@@ -1310,9 +1329,10 @@ impl BrewLinuxApp {
             .map(|p| (p.name.clone(), p.kind))
             .collect();
 
-        let filtered: Vec<&Package> = cat
-            .packages
+        let filtered: Vec<&Package> = self
+            .custom_tap_packages
             .iter()
+            .chain(cat.packages.iter())
             .filter(|p| self.kind_filter.matches(p.kind))
             .filter(|p| self.arch_filter.matches(&p.linux_arches))
             .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
@@ -1321,7 +1341,9 @@ impl BrewLinuxApp {
                     true
                 } else {
                     p.name.to_lowercase().contains(&q)
+                        || p.full_name.to_lowercase().contains(&q)
                         || p.display_name.to_lowercase().contains(&q)
+                        || p.tap.to_lowercase().contains(&q)
                         || p.description
                             .as_deref()
                             .map(|d| d.to_lowercase().contains(&q))
@@ -1331,9 +1353,14 @@ impl BrewLinuxApp {
             .collect();
 
         let total_matches = filtered.len();
+        let custom_note = if self.custom_tap_packages.is_empty() {
+            String::new()
+        } else {
+            format!(" (includes {} from custom taps)", self.custom_tap_packages.len())
+        };
         header = header.push(
             text(format!(
-                "Showing {} of {} matching Linux packages",
+                "Showing {} of {} matching Linux packages{custom_note}",
                 total_matches.min(self.discover_limit),
                 total_matches
             ))
