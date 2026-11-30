@@ -7,8 +7,8 @@ use chrono::Local;
 use iced::futures::SinkExt;
 use iced::keyboard;
 use iced::widget::{
-    button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list,
-    progress_bar, row, scrollable, svg, text, text_input, vertical_space, Column, Row,
+    button, checkbox, column, container, horizontal_rule, horizontal_space, image, pick_list, row,
+    scrollable, svg, text, text_input, vertical_space, Column, Row,
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding, Subscription, Task, Theme};
 use tokio::sync::mpsc;
@@ -960,9 +960,7 @@ impl BrewLinuxApp {
                     column![
                         text("Running Task").size(11).color(c.accent),
                         text(&running_job.command).size(11).color(c.text_primary),
-                        progress_bar(0.0..=1.0, running_job.progress)
-                            .girth(6)
-                            .style(theme::progress_bar_style(dark)),
+                        self.view_progress_bar(running_job.progress, 6.0),
                         text(&running_job.stage).size(10).color(c.text_muted),
                         button(text("View Console →").size(11))
                             .style(theme::secondary_button_style(dark))
@@ -1751,10 +1749,8 @@ impl BrewLinuxApp {
                             .spacing(8)
                             .align_y(Alignment::Center),
                             row![
-                                progress_bar(0.0..=1.0, job.progress)
-                                    .girth(8)
-                                    .length(Length::Fill)
-                                    .style(theme::progress_bar_style(dark)),
+                                container(self.view_progress_bar(job.progress, 8.0))
+                                    .width(Length::Fill),
                                 text(&job.stage).size(11).color(c.text_muted),
                             ]
                             .spacing(10)
@@ -2350,9 +2346,7 @@ impl BrewLinuxApp {
                 container(
                     column![
                         text(&active_job.stage).size(12).color(c.accent),
-                        progress_bar(0.0..=1.0, active_job.progress)
-                            .girth(7)
-                            .style(theme::progress_bar_style(dark)),
+                        self.view_progress_bar(active_job.progress, 7.0),
                     ]
                     .spacing(6),
                 )
@@ -2481,6 +2475,40 @@ impl BrewLinuxApp {
         })
         .style(theme::sidebar_style(dark))
         .into()
+    }
+
+    fn view_progress_bar(&self, progress: f32, height: f32) -> Element<'_, Message> {
+        let c = theme::colors(self.dark_mode);
+        let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u16;
+        let inner: Element<'_, Message> = if pct == 0 {
+            container(text("").size(1))
+                .width(Length::Fill)
+                .height(height)
+                .into()
+        } else if pct >= 100 {
+            container(text("").size(1))
+                .width(Length::Fill)
+                .height(height)
+                .style(theme::badge_style(c.accent))
+                .into()
+        } else {
+            row![
+                container(text("").size(1))
+                    .width(Length::FillPortion(pct))
+                    .height(height)
+                    .style(theme::badge_style(c.accent)),
+                container(text("").size(1))
+                    .width(Length::FillPortion(100 - pct))
+                    .height(height),
+            ]
+            .into()
+        };
+
+        container(inner)
+            .width(Length::Fill)
+            .height(height)
+            .style(theme::badge_style(c.bg_card_hover))
+            .into()
     }
 }
 

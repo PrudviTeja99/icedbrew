@@ -1,5 +1,5 @@
 use iced::overlay::menu;
-use iced::widget::{button, checkbox, container, pick_list, progress_bar, scrollable, text_input};
+use iced::widget::{button, checkbox, container, pick_list, scrollable, text_input};
 use iced::{Border, Color, Shadow, Theme, Vector};
 
 pub fn rgb8(r: u8, g: u8, b: u8) -> Color {
@@ -388,17 +388,5 @@ pub fn checkbox_style(dark: bool) -> impl Fn(&Theme, checkbox::Status) -> checkb
             },
             text_color: Some(c.text_primary),
         }
-    }
-}
-
-pub fn progress_bar_style(dark: bool) -> impl Fn(&Theme) -> progress_bar::Style {
-    let c = colors(dark);
-    move |_| progress_bar::Style {
-        background: c.bg_card_hover.into(),
-        bar: c.accent.into(),
-        border: Border {
-            radius: 4.0.into(),
-            ..Default::default()
-        },
     }
 }
