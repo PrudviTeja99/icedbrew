@@ -23,6 +23,12 @@ impl PackageKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewMode {
+    List,
+    Grid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinuxArchFilter {
     Auto,
     X86_64,
@@ -182,5 +188,102 @@ impl JobOutput {
                 }
             }
         }
+    }
+}
+
+/// Returns a relevance tier (`0` = exact name match, `4` = description/tap match)
+/// or `None` if any whitespace-separated token in `query` fails to match.
+pub fn search_score(pkg: &Package, query: &str) -> Option<u8> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+
+    let name = pkg.name.to_lowercase();
+    let display = pkg.display_name.to_lowercase();
+    let full = pkg.full_name.to_lowercase();
+    let tap = pkg.tap.to_lowercase();
+    let desc = pkg
+        .description
+        .as_deref()
+        .unwrap_or("")
+        .to_lowercase();
+
+    let tokens: Vec<&str> = q.split_whitespace().collect();
+    let all_tokens_match = tokens.iter().all(|tok| {
+        name.contains(tok)
+            || display.contains(tok)
+            || full.contains(tok)
+            || tap.contains(tok)
+            || desc.contains(tok)
+    });
+    if !all_tokens_match {
+        return None;
+    }
+
+    if name == q || display == q || full == q {
+        Some(0)
+    } else if name.starts_with(&q) || display.starts_with(&q) {
+        Some(1)
+    } else if name.contains(&q) || display.contains(&q) || full.contains(&q) {
+        Some(2)
+    } else if tokens
+        .iter()
+        .all(|tok| name.contains(tok) || display.contains(tok) || full.contains(tok))
+    {
+        Some(3)
+    } else {
+        Some(4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_pkg(name: &str, display_name: &str, desc: &str) -> Package {
+        Package {
+            name: name.to_string(),
+            full_name: name.to_string(),
+            display_name: display_name.to_string(),
+            kind: PackageKind::Formula,
+            installed_version: None,
+            stable_version: None,
+            description: Some(desc.to_string()),
+            homepage: None,
+            source_url: None,
+            upstream_url: None,
+            license: None,
+            tap: "homebrew/core".to_string(),
+            outdated: false,
+            pinned: false,
+            installed_on_request: false,
+            installed_as_dependency: false,
+            deprecated: false,
+            disabled: false,
+            linux_arches: vec!["x86_64_linux".to_string()],
+            dependencies: Vec::new(),
+            conflicts_with: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn exact_match_outranks_description_match() {
+        let openjdk = mk_pkg("openjdk", "openjdk", "Development kit for the Java programming language");
+        let openjdk17 = mk_pkg("openjdk@17", "openjdk@17", "Development kit for the Java programming language");
+        let corretto = mk_pkg("corretto", "AWS Corretto JDK", "OpenJDK distribution from Amazon");
+
+        let s_exact = search_score(&openjdk, "openjdk").unwrap();
+        let s_prefix = search_score(&openjdk17, "openjdk").unwrap();
+        let s_desc = search_score(&corretto, "openjdk").unwrap();
+        assert!(s_exact < s_prefix);
+        assert!(s_prefix < s_desc);
+    }
+
+    #[test]
+    fn multi_token_search_matches_across_fields() {
+        let corretto = mk_pkg("corretto", "AWS Corretto JDK", "OpenJDK distribution from Amazon");
+        assert!(search_score(&corretto, "aws amazon").is_some());
+        assert!(search_score(&corretto, "aws nonexistent").is_none());
     }
 }

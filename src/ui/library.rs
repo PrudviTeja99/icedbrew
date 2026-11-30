@@ -4,7 +4,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::types::{KindFilter, Package};
+use crate::types::{search_score, KindFilter, Package};
 
 use super::{theme, BrewLinuxApp, LibraryScope, Message, SEARCH_INPUT_ID};
 
@@ -12,9 +12,9 @@ impl BrewLinuxApp {
     pub(super) fn view_library(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
-        let q = self.search_query.trim().to_lowercase();
+        let q = self.search_query.trim();
 
-        let filtered: Vec<&Package> = self
+        let mut scored: Vec<(u8, &Package)> = self
             .installed
             .iter()
             .filter(|p| self.kind_filter.matches(p.kind))
@@ -23,18 +23,16 @@ impl BrewLinuxApp {
                 LibraryScope::Requested => p.installed_on_request,
                 LibraryScope::Dependencies => p.installed_as_dependency,
             })
-            .filter(|p| {
-                if q.is_empty() {
-                    true
-                } else {
-                    p.name.to_lowercase().contains(&q)
-                        || p.description
-                            .as_deref()
-                            .map(|d| d.to_lowercase().contains(&q))
-                            .unwrap_or(false)
-                }
-            })
+            .filter_map(|p| search_score(p, q).map(|score| (score, p)))
             .collect();
+
+        if !q.is_empty() {
+            scored.sort_by(|(sa, a), (sb, b)| {
+                sa.cmp(sb)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        let filtered: Vec<&Package> = scored.into_iter().map(|(_, p)| p).collect();
 
         let scope_tabs = row![
             button(text(LibraryScope::All.label()).size(12))
@@ -107,7 +105,12 @@ impl BrewLinuxApp {
                     .padding(10),
                 )
             },
-            scope_tabs,
+            row![
+                scope_tabs,
+                horizontal_space(),
+                self.view_mode_toggle(),
+            ]
+            .align_y(Alignment::Center),
         ]
         .spacing(12);
 
@@ -127,19 +130,17 @@ impl BrewLinuxApp {
                 .into();
         }
 
-        let mut list_col = Column::new().spacing(8);
-        if filtered.is_empty() {
-            list_col = list_col.push(
+        let list_col = if filtered.is_empty() {
+            Column::new().spacing(8).push(
                 container(text("No installed packages match this filter.").color(c.text_muted))
                     .padding(20)
                     .width(Length::Fill)
                     .style(theme::card_style(dark)),
-            );
+            )
         } else {
-            for pkg in filtered {
-                list_col = list_col.push(self.view_package_row(pkg, true));
-            }
-        }
+            let items: Vec<(&Package, bool)> = filtered.into_iter().map(|p| (p, true)).collect();
+            self.view_package_collection(items)
+        };
 
         column![
             header,

@@ -23,6 +23,7 @@ use crate::config::AppConfig;
 use crate::icons::{self, DecodedIcon};
 use crate::types::{
     BrewEnvironment, JobOutput, KindFilter, LinuxArchFilter, Package, PackageKind, SidebarTab,
+    ViewMode,
 };
 use crate::updater::{self, UpdateInfo};
 
@@ -60,6 +61,7 @@ pub enum Message {
     KindFilterChanged(KindFilter),
     ArchFilterChanged(LinuxArchFilter),
     LibraryScopeChanged(LibraryScope),
+    ViewModeChanged(ViewMode),
     ToggleHideDeprecated(bool),
     ToggleGreedyUpgrade(bool),
     ToggleAutoRefreshCatalog(bool),
@@ -121,6 +123,7 @@ pub struct BrewLinuxApp {
     kind_filter: KindFilter,
     arch_filter: LinuxArchFilter,
     library_scope: LibraryScope,
+    view_mode: ViewMode,
     hide_deprecated: bool,
     greedy_upgrade: bool,
     auto_refresh_catalog: bool,
@@ -166,6 +169,7 @@ impl BrewLinuxApp {
             kind_filter: KindFilter::All,
             arch_filter: cfg.parsed_arch_filter(),
             library_scope: LibraryScope::All,
+            view_mode: ViewMode::List,
             hide_deprecated: cfg.hide_deprecated,
             greedy_upgrade: cfg.greedy_upgrade,
             auto_refresh_catalog: cfg.auto_refresh_catalog,
@@ -367,6 +371,10 @@ impl BrewLinuxApp {
             }
             Message::LibraryScopeChanged(scope) => {
                 self.library_scope = scope;
+                Task::none()
+            }
+            Message::ViewModeChanged(vm) => {
+                self.view_mode = vm;
                 Task::none()
             }
             Message::ToggleHideDeprecated(v) => {

@@ -6,7 +6,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::types::{KindFilter, LinuxArchFilter, Package, PackageKind};
+use crate::types::{search_score, KindFilter, LinuxArchFilter, Package, PackageKind};
 
 use super::{theme, BrewLinuxApp, Message, SEARCH_INPUT_ID};
 
@@ -101,7 +101,9 @@ impl BrewLinuxApp {
                 checkbox("Hide deprecated/disabled", self.hide_deprecated)
                     .style(theme::checkbox_style(dark))
                     .on_toggle(Message::ToggleHideDeprecated),
+                self.view_mode_toggle(),
             ]
+            .spacing(12)
             .align_y(Alignment::Center),
         ]
         .spacing(12);
@@ -120,35 +122,30 @@ impl BrewLinuxApp {
             return header.into();
         };
 
-        let q = self.search_query.trim().to_lowercase();
+        let q = self.search_query.trim();
         let installed_keys: HashSet<(String, PackageKind)> = self
             .installed
             .iter()
             .map(|p| (p.name.clone(), p.kind))
             .collect();
 
-        let filtered: Vec<&Package> = self
+        let mut scored: Vec<(u8, &Package)> = self
             .custom_tap_packages
             .iter()
             .chain(cat.packages.iter())
             .filter(|p| self.kind_filter.matches(p.kind))
             .filter(|p| self.arch_filter.matches(&p.linux_arches))
             .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
-            .filter(|p| {
-                if q.is_empty() {
-                    true
-                } else {
-                    p.name.to_lowercase().contains(&q)
-                        || p.full_name.to_lowercase().contains(&q)
-                        || p.display_name.to_lowercase().contains(&q)
-                        || p.tap.to_lowercase().contains(&q)
-                        || p.description
-                            .as_deref()
-                            .map(|d| d.to_lowercase().contains(&q))
-                            .unwrap_or(false)
-                }
-            })
+            .filter_map(|p| search_score(p, q).map(|score| (score, p)))
             .collect();
+
+        if !q.is_empty() {
+            scored.sort_by(|(sa, a), (sb, b)| {
+                sa.cmp(sb)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        let filtered: Vec<&Package> = scored.into_iter().map(|(_, p)| p).collect();
 
         let total_matches = filtered.len();
         let custom_note = if self.custom_tap_packages.is_empty() {
@@ -196,11 +193,12 @@ impl BrewLinuxApp {
             );
         }
 
-        let mut list_col = Column::new().spacing(8);
-        for pkg in filtered.iter().take(self.discover_limit) {
-            let is_inst = installed_keys.contains(&(pkg.name.clone(), pkg.kind));
-            list_col = list_col.push(self.view_package_row(pkg, is_inst));
-        }
+        let items: Vec<(&Package, bool)> = filtered
+            .iter()
+            .take(self.discover_limit)
+            .map(|pkg| (*pkg, installed_keys.contains(&(pkg.name.clone(), pkg.kind))))
+            .collect();
+        let mut list_col = self.view_package_collection(items);
 
         if total_matches > self.discover_limit {
             list_col = list_col.push(

@@ -1,10 +1,10 @@
 use iced::widget::{
-    button, checkbox, column, container, horizontal_rule, image, row, scrollable, text, Column,
-    Row,
+    button, checkbox, column, container, horizontal_rule, horizontal_space, image, row, scrollable,
+    text, Column, Row,
 };
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::types::{Package, PackageKind};
+use crate::types::{Package, PackageKind, ViewMode};
 
 use super::{theme, BrewLinuxApp, Message};
 
@@ -166,6 +166,204 @@ impl BrewLinuxApp {
         .style(button::text)
         .on_press(Message::SelectPackage(pkg.full_name.clone(), pkg.kind))
         .into()
+    }
+
+    pub(super) fn view_mode_toggle(&self) -> Element<'_, Message> {
+        let dark = self.dark_mode;
+        row![
+            button(text("List").size(12))
+                .padding([6, 10])
+                .style(theme::pill_tab_style(dark, self.view_mode == ViewMode::List))
+                .on_press(Message::ViewModeChanged(ViewMode::List)),
+            button(text("Grid").size(12))
+                .padding([6, 10])
+                .style(theme::pill_tab_style(dark, self.view_mode == ViewMode::Grid))
+                .on_press(Message::ViewModeChanged(ViewMode::Grid)),
+        ]
+        .spacing(4)
+        .into()
+    }
+
+    pub(super) fn view_package_card<'a>(
+        &self,
+        pkg: &'a Package,
+        is_installed: bool,
+    ) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+
+        let is_selected = self
+            .selected_package
+            .as_ref()
+            .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
+            .unwrap_or(false);
+
+        let (glyph, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            ("C", c.cask, c.cask_soft)
+        } else {
+            ("F", c.formula, c.formula_soft)
+        };
+
+        let icon_box: Element<'a, Message> =
+            if let Some(handle) = self.icon_cache.get(&(pkg.name.clone(), pkg.kind)) {
+                container(image(handle.clone()).width(28).height(28))
+                    .width(36)
+                    .height(36)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            } else {
+                container(text(glyph).size(15).color(kind_fg))
+                    .width(36)
+                    .height(36)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center)
+                    .style(theme::badge_style(kind_bg))
+                    .into()
+            };
+
+        let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
+        let mut badges = row![
+            container(text(pkg.kind.label()).size(10).color(kind_fg))
+                .padding([2, 6])
+                .style(theme::badge_style(kind_bg)),
+            container(text(&pkg.tap).size(10).color(if is_custom_tap {
+                c.accent
+            } else {
+                c.text_muted
+            }))
+            .padding([2, 6])
+            .style(theme::badge_style(if is_custom_tap {
+                c.accent_soft
+            } else {
+                c.bg_card_hover
+            })),
+        ]
+        .spacing(4);
+
+        if is_installed {
+            badges = badges.push(
+                container(text("Installed").size(10).color(c.success))
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.success_soft)),
+            );
+        } else if pkg.deprecated || pkg.disabled {
+            badges = badges.push(
+                container(
+                    text(if pkg.disabled {
+                        "Disabled"
+                    } else {
+                        "Deprecated"
+                    })
+                    .size(10)
+                    .color(c.danger),
+                )
+                .padding([2, 6])
+                .style(theme::badge_style(c.danger_soft)),
+            );
+        }
+
+        let desc = pkg.description.as_deref().unwrap_or("");
+        let version = pkg
+            .installed_version
+            .as_deref()
+            .or(pkg.stable_version.as_deref())
+            .unwrap_or("");
+
+        let mut footer = row![
+            container(text(version).size(10).color(c.text_muted))
+                .padding([2, 7])
+                .style(theme::badge_style(c.bg_card_hover)),
+            horizontal_space(),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if pkg.outdated {
+            footer = footer.push(
+                button(text("Upgrade").size(11))
+                    .style(theme::accent_button_style(dark))
+                    .padding([4, 10])
+                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+            );
+        } else if !is_installed {
+            let install_target = if is_custom_tap {
+                pkg.full_name.clone()
+            } else {
+                pkg.name.clone()
+            };
+            footer = footer.push(
+                button(text("Install").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([4, 10])
+                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
+            );
+        }
+
+        let content = column![
+            row![
+                icon_box,
+                column![
+                    text(&pkg.display_name).size(14).color(c.text_primary),
+                    badges,
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            container(text(desc).size(12).color(c.text_muted))
+                .height(Length::Fill)
+                .clip(true),
+            footer,
+        ]
+        .spacing(10)
+        .height(Length::Fill);
+
+        button(
+            container(content)
+                .padding(14)
+                .width(Length::Fill)
+                .height(Length::Fixed(164.0))
+                .style(theme::row_card_style(dark, is_selected)),
+        )
+        .padding(0)
+        .width(Length::FillPortion(1))
+        .style(button::text)
+        .on_press(Message::SelectPackage(pkg.full_name.clone(), pkg.kind))
+        .into()
+    }
+
+    pub(super) fn view_package_collection<'a>(
+        &self,
+        items: Vec<(&'a Package, bool)>,
+    ) -> Column<'a, Message> {
+        match self.view_mode {
+            ViewMode::List => {
+                let mut col = Column::new().spacing(8);
+                for (pkg, is_inst) in items {
+                    col = col.push(self.view_package_row(pkg, is_inst));
+                }
+                col
+            }
+            ViewMode::Grid => {
+                let cols = if self.selected_package.is_some() { 2 } else { 3 };
+                let mut grid = Column::new().spacing(10);
+                for chunk in items.chunks(cols) {
+                    let mut row_items = Row::new().spacing(10);
+                    for (pkg, is_inst) in chunk {
+                        row_items = row_items.push(self.view_package_card(pkg, *is_inst));
+                    }
+                    for _ in chunk.len()..cols {
+                        row_items =
+                            row_items.push(horizontal_space().width(Length::FillPortion(1)));
+                    }
+                    grid = grid.push(row_items);
+                }
+                grid
+            }
+        }
     }
 
     pub(super) fn view_detail_pane(&self, pkg: Package) -> Element<'_, Message> {
