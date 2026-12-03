@@ -1,11 +1,9 @@
-use std::collections::HashSet;
-
 use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, text, Column,
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
-use crate::types::{Package, PackageKind};
+use crate::types::{Package, PackageKind, SidebarTab};
 
 use super::{theme, BrewLinuxApp, Message};
 
@@ -24,7 +22,8 @@ impl BrewLinuxApp {
             .iter()
             .filter(|p| p.kind == PackageKind::Cask)
             .count();
-        let outdated_count = self.installed.iter().filter(|p| p.outdated).count();
+        let outdated_pkgs: Vec<&Package> = self.installed.iter().filter(|p| p.outdated).collect();
+        let outdated_count = outdated_pkgs.len();
 
         let (linux_f, linux_c, total_f, total_c) = if let Some(cat) = &self.catalog {
             (
@@ -130,26 +129,154 @@ impl BrewLinuxApp {
         ]
         .spacing(14);
 
-        let mut cask_cards = Column::new().spacing(8);
-        if let Some(cat) = &self.catalog {
-            let installed_keys: HashSet<(String, PackageKind)> = self
-                .installed
-                .iter()
-                .map(|p| (p.name.clone(), p.kind))
-                .collect();
-
-            let linux_casks: Vec<&Package> = cat
-                .packages
-                .iter()
-                .filter(|p| p.kind == PackageKind::Cask && !p.deprecated && !p.disabled)
-                .take(8)
-                .collect();
-
-            for pkg in linux_casks {
-                let is_inst = installed_keys.contains(&(pkg.name.clone(), pkg.kind));
-                cask_cards = cask_cards.push(self.view_package_row(pkg, is_inst));
+        let updates_card = {
+            let mut body = Column::new().spacing(8);
+            if self.installed_loading {
+                body = body.push(
+                    text("Checking installed packages...")
+                        .size(13)
+                        .color(c.text_muted),
+                );
+            } else if outdated_pkgs.is_empty() {
+                body = body
+                    .push(
+                        text("All installed packages are up to date.")
+                            .size(13)
+                            .color(c.success),
+                    )
+                    .push(
+                        text("Use Update Brew above to refresh tap metadata.")
+                            .size(12)
+                            .color(c.text_muted),
+                    );
+            } else {
+                for pkg in outdated_pkgs.iter().take(5) {
+                    let version_delta = format!(
+                        "{} → {}",
+                        pkg.installed_version.as_deref().unwrap_or("?"),
+                        pkg.stable_version.as_deref().unwrap_or("latest")
+                    );
+                    body = body.push(
+                        container(
+                            row![
+                                self.view_package_icon(pkg, 26.0, 11.0),
+                                column![
+                                    text(&pkg.display_name).size(13).color(c.text_primary),
+                                    text(version_delta).size(11).color(c.warning),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                                button(text("Upgrade").size(11))
+                                    .style(theme::accent_button_style(dark))
+                                    .padding([5, 10])
+                                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+                            ]
+                            .spacing(10)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(10)
+                        .width(Length::Fill)
+                        .style(theme::card_style(dark)),
+                    );
+                }
+                if outdated_count > 5 {
+                    body = body.push(
+                        text(format!("+{} more available in Updates", outdated_count - 5))
+                            .size(11)
+                            .color(c.text_muted),
+                    );
+                }
             }
-        }
+
+            container(
+                column![
+                    row![
+                        text(format!("Updates Ready ({outdated_count})"))
+                            .size(15)
+                            .color(c.text_primary),
+                        horizontal_space(),
+                        button(text("View All →").size(11))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([5, 10])
+                            .on_press(Message::SelectTab(SidebarTab::Updates)),
+                    ]
+                    .align_y(Alignment::Center),
+                    body,
+                ]
+                .spacing(12),
+            )
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card_style(dark))
+        };
+
+        let activity_card = {
+            let mut body = Column::new().spacing(8);
+            if self.jobs.is_empty() {
+                body = body
+                    .push(
+                        text("No brew jobs run yet in this session.")
+                            .size(13)
+                            .color(c.text_muted),
+                    )
+                    .push(
+                        text("Commands like Update Brew, Install, Upgrade, and Cleanup appear here.")
+                            .size(12)
+                            .color(c.text_muted),
+                    );
+            } else {
+                for job in self.jobs.iter().take(5) {
+                    let (status_str, s_fg, s_bg) = self.job_status_badge(job);
+                    let subtitle = if job.running && !job.stage.is_empty() {
+                        format!("{} • {}", job.started_at, job.stage)
+                    } else {
+                        job.started_at.clone()
+                    };
+                    body = body.push(
+                        container(
+                            row![
+                                column![
+                                    text(format!("#{}  {}", job.id, job.command))
+                                        .size(12)
+                                        .font(Font::MONOSPACE)
+                                        .color(c.text_primary),
+                                    text(subtitle).size(11).color(c.text_muted),
+                                ]
+                                .spacing(2)
+                                .width(Length::Fill),
+                                container(text(status_str).size(11).color(s_fg))
+                                    .padding([2, 8])
+                                    .style(theme::badge_style(s_bg)),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        )
+                        .padding(10)
+                        .width(Length::Fill)
+                        .style(theme::card_style(dark)),
+                    );
+                }
+            }
+
+            container(
+                column![
+                    row![
+                        text("Recent Activity").size(15).color(c.text_primary),
+                        horizontal_space(),
+                        button(text("Console →").size(11))
+                            .style(theme::secondary_button_style(dark))
+                            .padding([5, 10])
+                            .on_press(Message::SelectTab(SidebarTab::Activity)),
+                    ]
+                    .align_y(Alignment::Center),
+                    body,
+                ]
+                .spacing(12),
+            )
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card_style(dark))
+        };
 
         let env_card = container(
             column![
@@ -221,18 +348,7 @@ impl BrewLinuxApp {
         }
 
         dash_col = dash_col
-            .push(
-                row![
-                    text("Linux Casks Spotlight").size(17).color(c.text_primary),
-                    horizontal_space(),
-                    button(text("Browse All Casks →").size(12))
-                        .style(theme::secondary_button_style(dark))
-                        .padding([6, 12])
-                        .on_press(Message::BrowseLinuxCasks)
-                ]
-                .align_y(Alignment::Center),
-            )
-            .push(cask_cards)
+            .push(row![updates_card, activity_card].spacing(14))
             .padding(Padding {
                 top: 0.0,
                 right: 0.0,

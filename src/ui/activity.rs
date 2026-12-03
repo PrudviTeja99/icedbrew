@@ -1,11 +1,28 @@
 use iced::widget::{
     button, column, container, horizontal_space, row, scrollable, text, Column,
 };
-use iced::{Alignment, Element, Font, Length};
+use iced::{Alignment, Color, Element, Font, Length};
+
+use crate::types::JobOutput;
 
 use super::{theme, BrewLinuxApp, Message};
 
 impl BrewLinuxApp {
+    pub(super) fn job_status_badge(&self, job: &JobOutput) -> (String, Color, Color) {
+        let c = theme::colors(self.dark_mode);
+        if job.running {
+            ("Running...".to_string(), c.accent, c.accent_soft)
+        } else if job.exit_code == Some(0) {
+            ("Success".to_string(), c.success, c.success_soft)
+        } else {
+            (
+                format!("Exit {}", job.exit_code.unwrap_or(-1)),
+                c.danger,
+                c.danger_soft,
+            )
+        }
+    }
+
     pub(super) fn view_activity(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
@@ -41,17 +58,7 @@ impl BrewLinuxApp {
             );
         } else {
             for job in &self.jobs {
-                let (status_str, s_fg, s_bg) = if job.running {
-                    ("Running...".to_string(), c.accent, c.accent_soft)
-                } else if job.exit_code == Some(0) {
-                    ("Success".to_string(), c.success, c.success_soft)
-                } else {
-                    (
-                        format!("Exit {}", job.exit_code.unwrap_or(-1)),
-                        c.danger,
-                        c.danger_soft,
-                    )
-                };
+                let (status_str, s_fg, s_bg) = self.job_status_badge(job);
                 let log_text = job.lines.join("\n");
                 col = col.push(
                     container(
