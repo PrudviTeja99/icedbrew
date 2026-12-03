@@ -64,7 +64,6 @@ pub enum Message {
     LibraryScopeChanged(LibraryScope),
     ViewModeChanged(ViewMode),
     ToggleHideDeprecated(bool),
-    ToggleGreedyUpgrade(bool),
     ToggleAutoRefreshCatalog(bool),
     ToggleDarkMode(bool),
     ShowMoreDiscover,
@@ -128,7 +127,6 @@ pub struct BrewLinuxApp {
     library_scope: LibraryScope,
     view_mode: ViewMode,
     hide_deprecated: bool,
-    greedy_upgrade: bool,
     auto_refresh_catalog: bool,
     discover_limit: usize,
     selected_package: Option<(String, PackageKind)>,
@@ -176,7 +174,6 @@ impl BrewLinuxApp {
             library_scope: LibraryScope::All,
             view_mode: ViewMode::List,
             hide_deprecated: cfg.hide_deprecated,
-            greedy_upgrade: cfg.greedy_upgrade,
             auto_refresh_catalog: cfg.auto_refresh_catalog,
             discover_limit: PAGE_SIZE,
             selected_package: None,
@@ -395,11 +392,6 @@ impl BrewLinuxApp {
                 self.save_config();
                 Task::none()
             }
-            Message::ToggleGreedyUpgrade(v) => {
-                self.greedy_upgrade = v;
-                self.save_config();
-                Task::none()
-            }
             Message::ToggleAutoRefreshCatalog(v) => {
                 self.auto_refresh_catalog = v;
                 self.save_config();
@@ -501,7 +493,12 @@ impl BrewLinuxApp {
                     name,
                 ])
             }
-            Message::RunBrewUpdate => self.spawn_brew_job(vec!["update".to_string()]),
+            Message::RunBrewUpdate => {
+                if self.is_checking_updates() {
+                    return Task::none();
+                }
+                self.spawn_brew_job(vec!["update".to_string()])
+            }
             Message::RunUpgradeAll => {
                 if self.is_upgrading_all() {
                     return Task::none();
@@ -514,10 +511,10 @@ impl BrewLinuxApp {
                 let any_busy = outdated.iter().any(|p| self.package_busy_action(p).is_some());
                 let update_step = vec!["update".to_string()];
                 if !any_busy {
-                    let mut args = vec!["upgrade".to_string()];
-                    if self.greedy_upgrade {
-                        args.push("--greedy".to_string());
-                    }
+                    let args = vec![
+                        "upgrade".to_string(),
+                        "--greedy-auto-updates".to_string(),
+                    ];
                     return self.spawn_brew_sequence(vec![update_step, args]);
                 }
                 let remaining: Vec<&Package> = outdated
@@ -534,11 +531,9 @@ impl BrewLinuxApp {
                     args.push("--formula".to_string());
                 } else if all_casks {
                     args.push("--cask".to_string());
-                    if self.greedy_upgrade {
-                        args.push("--greedy".to_string());
-                    }
-                } else if self.greedy_upgrade {
-                    args.push("--greedy".to_string());
+                    args.push("--greedy-auto-updates".to_string());
+                } else {
+                    args.push("--greedy-auto-updates".to_string());
                 }
                 for pkg in remaining {
                     args.push(pkg.full_name.clone());
@@ -736,7 +731,6 @@ impl BrewLinuxApp {
             dark_mode: self.dark_mode,
             arch_filter: String::new(),
             hide_deprecated: self.hide_deprecated,
-            greedy_upgrade: self.greedy_upgrade,
             auto_refresh_catalog: self.auto_refresh_catalog,
             custom_brew_path: self.custom_brew_path.clone(),
         };
@@ -877,6 +871,12 @@ impl BrewLinuxApp {
 
         self.spawn_icon_fetch(token, kind, homepage)
             .unwrap_or_else(Task::none)
+    }
+
+    pub(super) fn is_checking_updates(&self) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| j.running && j.command == "brew update")
     }
 
     pub(super) fn is_upgrading_all(&self) -> bool {
@@ -1120,10 +1120,12 @@ impl PackageJobAction {
 
 fn is_upgrade_all_job(job: &JobOutput) -> bool {
     job.running
-        && job
-            .command
-            .split(" && ")
-            .any(|sub| sub == "brew upgrade" || sub == "brew upgrade --greedy")
+        && job.command.split(" && ").any(|sub| {
+            matches!(
+                sub,
+                "brew upgrade" | "brew upgrade --greedy" | "brew upgrade --greedy-auto-updates"
+            )
+        })
 }
 
 fn target_matches(token: &str, name: &str, full_name: &str) -> bool {
@@ -1265,6 +1267,10 @@ mod tests {
     fn upgrade_all_matches_running_upgrade_all_commands() {
         assert!(is_upgrade_all_job(&fake_job("brew upgrade", true)));
         assert!(is_upgrade_all_job(&fake_job("brew upgrade --greedy", true)));
+        assert!(is_upgrade_all_job(&fake_job(
+            "brew update && brew upgrade --greedy-auto-updates",
+            true
+        )));
         assert!(is_upgrade_all_job(&fake_job(
             "brew update && brew upgrade --greedy",
             true

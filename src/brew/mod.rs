@@ -129,7 +129,40 @@ pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String>
         return Err(format!("brew info failed: {}", stderr.trim()));
     }
 
-    parse_installed_json(&output.stdout)
+    let mut packages = parse_installed_json(&output.stdout)?;
+    let mut outdated_cmd = brew_command(&brew_path);
+    outdated_cmd
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        .args(["outdated", "--greedy-auto-updates", "--json"]);
+    if let Ok(outdated_out) = outdated_cmd.output().await {
+        if outdated_out.status.success() {
+            if let Ok(outdated_set) = parse_outdated_json(&outdated_out.stdout) {
+                for pkg in &mut packages {
+                    if outdated_set.contains(&(pkg.name.clone(), pkg.kind))
+                        || outdated_set.contains(&(pkg.full_name.clone(), pkg.kind))
+                    {
+                        pkg.outdated = true;
+                    }
+                }
+            }
+        }
+    }
+    Ok(packages)
+}
+
+fn parse_outdated_json(
+    bytes: &[u8],
+) -> Result<std::collections::HashSet<(String, PackageKind)>, String> {
+    let parsed: BrewOutdatedJson = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Failed to parse brew outdated JSON: {e}"))?;
+    let mut set = std::collections::HashSet::new();
+    for f in parsed.formulae {
+        set.insert((f.name, PackageKind::Formula));
+    }
+    for c in parsed.casks {
+        set.insert((c.name, PackageKind::Cask));
+    }
+    Ok(set)
 }
 
 fn parse_installed_json(bytes: &[u8]) -> Result<Vec<Package>, String> {
@@ -779,9 +812,34 @@ struct InstalledCask {
     disabled: bool,
 }
 
+#[derive(Deserialize)]
+struct BrewOutdatedJson {
+    #[serde(default)]
+    formulae: Vec<OutdatedEntry>,
+    #[serde(default)]
+    casks: Vec<OutdatedEntry>,
+}
+
+#[derive(Deserialize)]
+struct OutdatedEntry {
+    #[serde(alias = "token")]
+    name: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_outdated_marks_auto_update_casks_outdated() {
+        let json = br#"{
+            "formulae": [{ "name": "node" }],
+            "casks": [{ "name": "telegram-desktop" }]
+        }"#;
+        let set = parse_outdated_json(json).expect("valid brew outdated json");
+        assert!(set.contains(&("node".to_string(), PackageKind::Formula)));
+        assert!(set.contains(&("telegram-desktop".to_string(), PackageKind::Cask)));
+    }
 
     #[test]
     fn parse_installed_marks_non_requested_formulae_as_dependencies() {
