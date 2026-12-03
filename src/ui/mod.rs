@@ -512,12 +512,13 @@ impl BrewLinuxApp {
                     .filter(|p| p.outdated && !p.pinned)
                     .collect();
                 let any_busy = outdated.iter().any(|p| self.package_busy_action(p).is_some());
+                let update_step = vec!["update".to_string()];
                 if !any_busy {
                     let mut args = vec!["upgrade".to_string()];
                     if self.greedy_upgrade {
                         args.push("--greedy".to_string());
                     }
-                    return self.spawn_brew_job(args);
+                    return self.spawn_brew_sequence(vec![update_step, args]);
                 }
                 let remaining: Vec<&Package> = outdated
                     .into_iter()
@@ -542,7 +543,7 @@ impl BrewLinuxApp {
                 for pkg in remaining {
                     args.push(pkg.full_name.clone());
                 }
-                self.spawn_brew_job(args)
+                self.spawn_brew_sequence(vec![update_step, args])
             }
             Message::RunDoctor => self.spawn_brew_job(vec!["doctor".to_string()]),
             Message::RunCleanup => {
@@ -940,6 +941,13 @@ impl BrewLinuxApp {
     }
 
     fn spawn_brew_job(&mut self, args: Vec<String>) -> Task<Message> {
+        self.spawn_brew_sequence(vec![args])
+    }
+
+    fn spawn_brew_sequence(&mut self, commands: Vec<Vec<String>>) -> Task<Message> {
+        if commands.is_empty() {
+            return Task::none();
+        }
         let Some(path) = self.env.path_used.as_ref().map(PathBuf::from) else {
             self.status_banner = Some("Homebrew not found on this system.".to_string());
             return Task::none();
@@ -952,13 +960,18 @@ impl BrewLinuxApp {
         let job_id = self.next_job_id;
         self.next_job_id += 1;
 
-        let cmd_str = format!("brew {}", args.join(" "));
+        let cmd_str = commands
+            .iter()
+            .map(|args| format!("brew {}", args.join(" ")))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let first_line = format!("$ brew {}", commands[0].join(" "));
         self.jobs.insert(
             0,
             JobOutput {
                 id: job_id,
                 command: cmd_str.clone(),
-                lines: vec![format!("$ {cmd_str}")],
+                lines: vec![first_line],
                 running: true,
                 exit_code: None,
                 started_at: Local::now().format("%H:%M:%S").to_string(),
@@ -971,7 +984,7 @@ impl BrewLinuxApp {
 
         Task::perform(
             async move {
-                brew::run_brew_job(job_id, path, args, tx).await;
+                brew::run_brew_sequence(job_id, path, commands, tx).await;
             },
             |_| Message::SelectTab(SidebarTab::Activity),
         )
@@ -1106,7 +1119,11 @@ impl PackageJobAction {
 }
 
 fn is_upgrade_all_job(job: &JobOutput) -> bool {
-    job.running && (job.command == "brew upgrade" || job.command == "brew upgrade --greedy")
+    job.running
+        && job
+            .command
+            .split(" && ")
+            .any(|sub| sub == "brew upgrade" || sub == "brew upgrade --greedy")
 }
 
 fn target_matches(token: &str, name: &str, full_name: &str) -> bool {
@@ -1133,7 +1150,19 @@ fn match_target_job(
     if !job.running {
         return None;
     }
-    let parts: Vec<&str> = job.command.split_whitespace().collect();
+    job.command
+        .split(" && ")
+        .find_map(|sub| match_single_command(sub, name, full_name, kind, outdated_unpinned))
+}
+
+fn match_single_command(
+    command: &str,
+    name: &str,
+    full_name: &str,
+    kind: PackageKind,
+    outdated_unpinned: bool,
+) -> Option<PackageJobAction> {
+    let parts: Vec<&str> = command.split_whitespace().collect();
     if parts.first().copied() != Some("brew") {
         return None;
     }
@@ -1236,6 +1265,10 @@ mod tests {
     fn upgrade_all_matches_running_upgrade_all_commands() {
         assert!(is_upgrade_all_job(&fake_job("brew upgrade", true)));
         assert!(is_upgrade_all_job(&fake_job("brew upgrade --greedy", true)));
+        assert!(is_upgrade_all_job(&fake_job(
+            "brew update && brew upgrade --greedy",
+            true
+        )));
         assert!(!is_upgrade_all_job(&fake_job("brew upgrade", false)));
         assert!(!is_upgrade_all_job(&fake_job(
             "brew upgrade --cask firefox",

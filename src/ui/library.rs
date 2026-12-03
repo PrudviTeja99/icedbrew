@@ -193,7 +193,7 @@ impl BrewLinuxApp {
             checkbox("Greedy (casks)", self.greedy_upgrade)
                 .style(theme::checkbox_style(dark))
                 .on_toggle(Message::ToggleGreedyUpgrade),
-            button(text("Check Updates").size(13))
+            button(text("Check for Updates").size(13))
                 .style(theme::secondary_button_style(dark))
                 .padding([8, 14])
                 .on_press(Message::RunBrewUpdate),

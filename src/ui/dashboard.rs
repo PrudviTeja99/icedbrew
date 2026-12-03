@@ -67,26 +67,7 @@ impl BrewLinuxApp {
             ]
             .spacing(4),
             horizontal_space(),
-            row![
-                button(text("Update Brew").size(13))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::RunBrewUpdate),
-                self.view_upgrade_all_button([8, 14]),
-                button(text("Doctor").size(13))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::RunDoctor),
-                button(text("Cleanup").size(13))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::RunCleanup),
-                button(text("Export Brewfile").size(13))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::ExportBrewfile),
-            ]
-            .spacing(8),
+            self.view_upgrade_all_button([8, 14]),
         ]
         .align_y(Alignment::Center);
 
@@ -142,7 +123,7 @@ impl BrewLinuxApp {
                             .color(c.success),
                     )
                     .push(
-                        text("Use Update Brew above to refresh tap metadata.")
+                        text("Use Upgrade All above or Check for Updates in Updates.")
                             .size(12)
                             .color(c.text_muted),
                     );
@@ -214,7 +195,7 @@ impl BrewLinuxApp {
                             .color(c.text_muted),
                     )
                     .push(
-                        text("Commands like Update Brew, Install, Upgrade, and Cleanup appear here.")
+                        text("Actions like Upgrade All, Install, Health Check, and Clear Cache appear here.")
                             .size(12)
                             .color(c.text_muted),
                     );

@@ -640,55 +640,70 @@ pub enum StreamEvent {
     Finished(u64, i32),
 }
 
-pub async fn run_brew_job(
+pub async fn run_brew_sequence(
     job_id: u64,
     brew_path: PathBuf,
-    args: Vec<String>,
+    commands: Vec<Vec<String>>,
     tx: mpsc::UnboundedSender<StreamEvent>,
 ) {
-    let mut cmd = brew_command(&brew_path);
-    cmd.args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut last_code = 0;
+    for (idx, args) in commands.into_iter().enumerate() {
+        if idx > 0 {
+            let _ = tx.send(StreamEvent::Line(
+                job_id,
+                format!("\n$ brew {}", args.join(" ")),
+            ));
+        }
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = tx.send(StreamEvent::Line(job_id, format!("ERROR spawning brew: {e}")));
-            let _ = tx.send(StreamEvent::Finished(job_id, -1));
+        let mut cmd = brew_command(&brew_path);
+        cmd.args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(StreamEvent::Line(job_id, format!("ERROR spawning brew: {e}")));
+                let _ = tx.send(StreamEvent::Finished(job_id, -1));
+                return;
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let tx_out = tx.clone();
+        let out_handle = tokio::spawn(async move {
+            if let Some(out) = stdout {
+                let mut lines = BufReader::new(out).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let _ = tx_out.send(StreamEvent::Line(job_id, line));
+                }
+            }
+        });
+
+        let tx_err = tx.clone();
+        let err_handle = tokio::spawn(async move {
+            if let Some(err) = stderr {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let _ = tx_err.send(StreamEvent::Line(job_id, line));
+                }
+            }
+        });
+
+        let status = child.wait().await;
+        let _ = out_handle.await;
+        let _ = err_handle.await;
+
+        last_code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        if last_code != 0 {
+            let _ = tx.send(StreamEvent::Finished(job_id, last_code));
             return;
         }
-    };
+    }
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let tx_out = tx.clone();
-    let out_handle = tokio::spawn(async move {
-        if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = tx_out.send(StreamEvent::Line(job_id, line));
-            }
-        }
-    });
-
-    let tx_err = tx.clone();
-    let err_handle = tokio::spawn(async move {
-        if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = tx_err.send(StreamEvent::Line(job_id, line));
-            }
-        }
-    });
-
-    let status = child.wait().await;
-    let _ = out_handle.await;
-    let _ = err_handle.await;
-
-    let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-    let _ = tx.send(StreamEvent::Finished(job_id, code));
+    let _ = tx.send(StreamEvent::Finished(job_id, last_code));
 }
 
 #[derive(Deserialize)]
