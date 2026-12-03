@@ -208,27 +208,33 @@ impl BrewLinuxApp {
                         job.started_at.clone()
                     };
                     body = body.push(
-                        container(
-                            row![
-                                column![
-                                    text(format!("#{}  {}", job.id, job.command))
-                                        .size(12)
-                                        .font(Font::MONOSPACE)
-                                        .color(c.text_primary),
-                                    text(subtitle).size(11).color(c.text_muted),
+                        button(
+                            container(
+                                row![
+                                    column![
+                                        text(format!("#{}  {}", job.id, job.command))
+                                            .size(12)
+                                            .font(Font::MONOSPACE)
+                                            .color(c.text_primary),
+                                        text(subtitle).size(11).color(c.text_muted),
+                                    ]
+                                    .spacing(2)
+                                    .width(Length::Fill),
+                                    container(text(status_str).size(11).color(s_fg))
+                                        .padding([2, 8])
+                                        .style(theme::badge_style(s_bg)),
                                 ]
-                                .spacing(2)
-                                .width(Length::Fill),
-                                container(text(status_str).size(11).color(s_fg))
-                                    .padding([2, 8])
-                                    .style(theme::badge_style(s_bg)),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
+                                .spacing(8)
+                                .align_y(Alignment::Center),
+                            )
+                            .padding(10)
+                            .width(Length::Fill)
+                            .style(theme::card_style(dark)),
                         )
-                        .padding(10)
+                        .padding(0)
                         .width(Length::Fill)
-                        .style(theme::card_style(dark)),
+                        .style(button::text)
+                        .on_press(Message::OpenActivityJob(job.id)),
                     );
                 }
             }

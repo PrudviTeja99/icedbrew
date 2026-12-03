@@ -93,6 +93,10 @@ pub enum Message {
     RefreshInstalled,
     RefreshCatalog,
     ClearCompletedJobs,
+    CopyJobLog(u64),
+    ClearCopiedJob(u64),
+    ToggleJobExpanded(u64, bool),
+    OpenActivityJob(u64),
     CustomBrewPathChanged(String),
     ApplyCustomBrewPath,
     CheckForUpdate,
@@ -134,6 +138,8 @@ pub struct BrewLinuxApp {
     uninstall_zap: bool,
     jobs: Vec<JobOutput>,
     next_job_id: u64,
+    copied_job_id: Option<u64>,
+    job_expanded_overrides: HashMap<u64, bool>,
     stream_tx: Option<mpsc::UnboundedSender<StreamEvent>>,
     status_banner: Option<String>,
     available_update: Option<UpdateInfo>,
@@ -181,6 +187,8 @@ impl BrewLinuxApp {
             uninstall_zap: false,
             jobs: Vec::new(),
             next_job_id: 1,
+            copied_job_id: None,
+            job_expanded_overrides: HashMap::new(),
             stream_tx: None,
             status_banner: None,
             available_update: None,
@@ -615,6 +623,45 @@ impl BrewLinuxApp {
             }
             Message::ClearCompletedJobs => {
                 self.jobs.retain(|j| j.running);
+                self.job_expanded_overrides
+                    .retain(|id, _| self.jobs.iter().any(|j| j.id == *id));
+                if let Some(id) = self.copied_job_id {
+                    if !self.jobs.iter().any(|j| j.id == id) {
+                        self.copied_job_id = None;
+                    }
+                }
+                Task::none()
+            }
+            Message::CopyJobLog(job_id) => {
+                let Some(job) = self.jobs.iter().find(|j| j.id == job_id) else {
+                    return Task::none();
+                };
+                let log_text = job.lines.join("\n");
+                self.copied_job_id = Some(job_id);
+                self.status_banner = Some(format!("Copied job #{job_id} output to clipboard"));
+                Task::batch([
+                    iced::clipboard::write(log_text),
+                    Task::perform(
+                        async {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        },
+                        move |_| Message::ClearCopiedJob(job_id),
+                    ),
+                ])
+            }
+            Message::ClearCopiedJob(job_id) => {
+                if self.copied_job_id == Some(job_id) {
+                    self.copied_job_id = None;
+                }
+                Task::none()
+            }
+            Message::ToggleJobExpanded(job_id, expanded) => {
+                self.job_expanded_overrides.insert(job_id, expanded);
+                Task::none()
+            }
+            Message::OpenActivityJob(job_id) => {
+                self.job_expanded_overrides.insert(job_id, true);
+                self.tab = SidebarTab::Activity;
                 Task::none()
             }
             Message::CustomBrewPathChanged(p) => {
@@ -871,6 +918,13 @@ impl BrewLinuxApp {
 
         self.spawn_icon_fetch(token, kind, homepage)
             .unwrap_or_else(Task::none)
+    }
+
+    pub(super) fn is_job_expanded(&self, idx: usize, job: &JobOutput) -> bool {
+        self.job_expanded_overrides
+            .get(&job.id)
+            .copied()
+            .unwrap_or_else(|| idx == 0 || job.running || job.exit_code != Some(0))
     }
 
     pub(super) fn is_checking_updates(&self) -> bool {
