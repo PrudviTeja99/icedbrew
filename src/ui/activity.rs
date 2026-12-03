@@ -27,19 +27,33 @@ impl BrewLinuxApp {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
 
+        let has_completed = self.jobs.iter().any(|j| !j.running);
+        let running_count = self.jobs.iter().filter(|j| j.running).count();
+        let subtitle = if self.jobs.is_empty() {
+            "Live streaming output from Homebrew commands".to_string()
+        } else {
+            format!(
+                "{} job(s) in session • {} running",
+                self.jobs.len(),
+                running_count
+            )
+        };
+
+        let mut clear_btn = button(text("Clear Completed").size(12))
+            .style(theme::secondary_button_style(dark))
+            .padding([7, 12]);
+        if has_completed {
+            clear_btn = clear_btn.on_press(Message::ClearCompletedJobs);
+        }
+
         let header = row![
             column![
                 text("Activity Console").size(26).color(c.text_primary),
-                text("Live streaming output from Homebrew commands")
-                    .size(12)
-                    .color(c.text_muted),
+                text(subtitle).size(12).color(c.text_muted),
             ]
             .spacing(3),
             horizontal_space(),
-            button(text("Clear Completed").size(12))
-                .style(theme::secondary_button_style(dark))
-                .padding([7, 12])
-                .on_press(Message::ClearCompletedJobs),
+            clear_btn,
         ]
         .align_y(Alignment::Center);
 
@@ -57,47 +71,100 @@ impl BrewLinuxApp {
                 .style(theme::card_style(dark)),
             );
         } else {
-            for job in &self.jobs {
+            for (idx, job) in self.jobs.iter().enumerate() {
                 let (status_str, s_fg, s_bg) = self.job_status_badge(job);
-                let log_text = job.lines.join("\n");
-                col = col.push(
-                    container(
-                        column![
-                            row![
-                                text(format!("#{}  {}", job.id, job.command))
-                                    .size(14)
-                                    .font(Font::MONOSPACE)
-                                    .color(c.text_primary),
-                                horizontal_space(),
-                                text(&job.started_at).size(12).color(c.text_muted),
-                                container(text(status_str).size(11).color(s_fg))
-                                    .padding([2, 8])
-                                    .style(theme::badge_style(s_bg)),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                            row![
-                                container(self.view_progress_bar(job.progress, 8.0))
-                                    .width(Length::Fill),
-                                text(&job.stage).size(11).color(c.text_muted),
-                            ]
-                            .spacing(10)
-                            .align_y(Alignment::Center),
-                            container(
+                let expanded = self.is_job_expanded(idx, job);
+                let is_copied = self.copied_job_id == Some(job.id);
+                let line_count = job.lines.len();
+
+                let copy_btn = button(
+                    text(if is_copied { "Copied!" } else { "Copy Log" })
+                        .size(11)
+                        .color(if is_copied { c.success } else { c.text_primary }),
+                )
+                .style(theme::secondary_button_style(dark))
+                .padding([4, 10])
+                .on_press(Message::CopyJobLog(job.id));
+
+                let toggle_btn = button(
+                    text(if expanded {
+                        "Hide Output"
+                    } else {
+                        "Show Output"
+                    })
+                    .size(11),
+                )
+                .style(theme::secondary_button_style(dark))
+                .padding([4, 10])
+                .on_press(Message::ToggleJobExpanded(job.id, !expanded));
+
+                let mut card_col = column![
+                    row![
+                        container(
+                            text(format!("#{}", job.id))
+                                .size(11)
+                                .font(Font::MONOSPACE)
+                                .color(c.text_muted)
+                        )
+                        .padding([2, 7])
+                        .style(theme::badge_style(c.bg_card_hover)),
+                        text(&job.command)
+                            .size(13)
+                            .font(Font::MONOSPACE)
+                            .color(c.text_primary),
+                        horizontal_space(),
+                        text(format!(
+                            "{line_count} line{}",
+                            if line_count == 1 { "" } else { "s" }
+                        ))
+                        .size(11)
+                        .color(c.text_muted),
+                        text(&job.started_at).size(11).color(c.text_muted),
+                        container(text(status_str).size(11).color(s_fg))
+                            .padding([2, 8])
+                            .style(theme::badge_style(s_bg)),
+                        copy_btn,
+                        toggle_btn,
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    row![
+                        container(self.view_progress_bar(job.progress, 6.0))
+                            .width(Length::Fill),
+                        text(&job.stage).size(11).color(c.text_muted),
+                    ]
+                    .spacing(10)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(10);
+
+                if expanded {
+                    let log_text = job.lines.join("\n");
+                    card_col = card_col.push(
+                        container(
+                            scrollable(
                                 text(log_text)
                                     .size(12)
                                     .font(Font::MONOSPACE)
                                     .color(theme::rgb8(226, 232, 240))
+                                    .width(Length::Fill),
                             )
-                            .padding(12)
-                            .width(Length::Fill)
-                            .style(theme::terminal_style(dark)),
-                        ]
-                        .spacing(10),
-                    )
-                    .padding(14)
-                    .width(Length::Fill)
-                    .style(theme::card_style(dark)),
+                            .direction(theme::thin_scrollbar())
+                            .style(theme::scrollbar_style(dark))
+                            .height(Length::Shrink),
+                        )
+                        .padding(12)
+                        .width(Length::Fill)
+                        .max_height(260.0)
+                        .style(theme::terminal_style(dark)),
+                    );
+                }
+
+                col = col.push(
+                    container(card_col)
+                        .padding(14)
+                        .width(Length::Fill)
+                        .style(theme::card_style(dark)),
                 );
             }
         }
