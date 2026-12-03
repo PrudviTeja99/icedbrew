@@ -1,6 +1,6 @@
 use iced::widget::{
-    button, checkbox, column, container, horizontal_space, pick_list, row, scrollable, text,
-    text_input, Column,
+    button, column, container, horizontal_space, pick_list, row, scrollable, text, text_input,
+    Column,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -190,14 +190,7 @@ impl BrewLinuxApp {
             ]
             .spacing(3),
             horizontal_space(),
-            checkbox("Greedy (casks)", self.greedy_upgrade)
-                .style(theme::checkbox_style(dark))
-                .on_toggle(Message::ToggleGreedyUpgrade),
-            button(text("Check for Updates").size(13))
-                .style(theme::secondary_button_style(dark))
-                .padding([8, 14])
-                .on_press(Message::RunBrewUpdate),
-            self.view_upgrade_all_button([8, 14]),
+            self.view_update_actions(),
         ]
         .spacing(10)
         .align_y(Alignment::Center);

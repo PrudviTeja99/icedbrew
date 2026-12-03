@@ -45,6 +45,31 @@ impl BrewLinuxApp {
         }
     }
 
+    pub(super) fn view_update_actions<'a>(&self) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        let checking = self.is_checking_updates();
+        let mut check_btn = button(
+            text(if checking {
+                "Checking..."
+            } else {
+                "Check for Updates"
+            })
+            .size(13),
+        )
+        .style(theme::secondary_button_style(dark))
+        .padding([8, 14]);
+        if !checking {
+            check_btn = check_btn.on_press(Message::RunBrewUpdate);
+        }
+
+        let mut actions = row![check_btn].spacing(10).align_y(Alignment::Center);
+        let has_outdated = self.installed.iter().any(|p| p.outdated);
+        if has_outdated || self.is_upgrading_all() {
+            actions = actions.push(self.view_upgrade_all_button([8, 14]));
+        }
+        actions.into()
+    }
+
     pub(super) fn view_upgrade_all_button<'a>(&self, pad: [u16; 2]) -> Element<'a, Message> {
         let dark = self.dark_mode;
         let (busy_count, remaining) = self.upgrade_all_counts();

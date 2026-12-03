@@ -67,7 +67,7 @@ impl BrewLinuxApp {
             ]
             .spacing(4),
             horizontal_space(),
-            self.view_upgrade_all_button([8, 14]),
+            self.view_update_actions(),
         ]
         .align_y(Alignment::Center);
 
@@ -123,7 +123,7 @@ impl BrewLinuxApp {
                             .color(c.success),
                     )
                     .push(
-                        text("Use Upgrade All above or Check for Updates in Updates.")
+                        text("Click Check for Updates above to refresh tap metadata.")
                             .size(12)
                             .color(c.text_muted),
                     );

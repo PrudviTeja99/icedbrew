@@ -10,7 +10,6 @@ pub struct AppConfig {
     pub dark_mode: bool,
     pub arch_filter: String,
     pub hide_deprecated: bool,
-    pub greedy_upgrade: bool,
     pub auto_refresh_catalog: bool,
     pub custom_brew_path: String,
 }
@@ -21,7 +20,6 @@ impl Default for AppConfig {
             dark_mode: true,
             arch_filter: "auto".to_string(),
             hide_deprecated: true,
-            greedy_upgrade: false,
             auto_refresh_catalog: true,
             custom_brew_path: String::new(),
         }
