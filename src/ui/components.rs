@@ -9,6 +9,44 @@ use crate::types::{Package, PackageKind, ViewMode};
 use super::{theme, BrewLinuxApp, Message};
 
 impl BrewLinuxApp {
+    pub(super) fn view_upgrade_action<'a>(
+        &self,
+        pkg: &Package,
+        font_size: f32,
+        pad: [u16; 2],
+    ) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+        if self.is_upgrading_package(pkg) {
+            container(text("Upgrading...").size(font_size).color(c.accent))
+                .padding(pad)
+                .style(theme::badge_style(c.accent_soft))
+                .into()
+        } else {
+            button(text("Upgrade").size(font_size))
+                .style(theme::accent_button_style(dark))
+                .padding(pad)
+                .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind))
+                .into()
+        }
+    }
+
+    pub(super) fn view_upgrade_all_button<'a>(&self, pad: [u16; 2]) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        if self.is_upgrading_all() {
+            button(text("Upgrading...").size(13))
+                .style(theme::accent_button_style(dark))
+                .padding(pad)
+                .into()
+        } else {
+            button(text("Upgrade All").size(13))
+                .style(theme::accent_button_style(dark))
+                .padding(pad)
+                .on_press(Message::RunUpgradeAll)
+                .into()
+        }
+    }
+
     pub(super) fn view_package_row<'a>(
         &self,
         pkg: &'a Package,
@@ -103,12 +141,7 @@ impl BrewLinuxApp {
         .align_y(Alignment::Center);
 
         if pkg.outdated {
-            right_col = right_col.push(
-                button(text("Upgrade").size(11))
-                    .style(theme::accent_button_style(dark))
-                    .padding([5, 10])
-                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
-            );
+            right_col = right_col.push(self.view_upgrade_action(pkg, 11.0, [5, 10]));
         } else if !is_installed {
             let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
                 pkg.full_name.clone()
@@ -284,12 +317,7 @@ impl BrewLinuxApp {
         .align_y(Alignment::Center);
 
         if pkg.outdated {
-            footer = footer.push(
-                button(text("Upgrade").size(11))
-                    .style(theme::accent_button_style(dark))
-                    .padding([4, 10])
-                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
-            );
+            footer = footer.push(self.view_upgrade_action(pkg, 11.0, [4, 10]));
         } else if !is_installed {
             let install_target = if is_custom_tap {
                 pkg.full_name.clone()
@@ -427,12 +455,7 @@ impl BrewLinuxApp {
                 );
             } else {
                 if is_outdated {
-                    actions = actions.push(
-                        button(text("Upgrade").size(13))
-                            .style(theme::accent_button_style(dark))
-                            .padding([8, 14])
-                            .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
-                    );
+                    actions = actions.push(self.view_upgrade_action(&pkg, 13.0, [8, 14]));
                 }
                 if pkg.kind == PackageKind::Formula {
                     actions = actions.push(
