@@ -980,14 +980,11 @@ impl BrewLinuxApp {
             },
         );
         self.status_banner = Some(format!("Running: {cmd_str}"));
-        self.tab = SidebarTab::Activity;
 
-        Task::perform(
-            async move {
-                brew::run_brew_sequence(job_id, path, commands, tx).await;
-            },
-            |_| Message::SelectTab(SidebarTab::Activity),
-        )
+        Task::future(async move {
+            brew::run_brew_sequence(job_id, path, commands, tx).await;
+        })
+        .discard()
     }
 
     fn installed_map(&self) -> HashMap<(String, PackageKind), &Package> {
