@@ -59,6 +59,8 @@ pub enum Message {
     SearchChanged(String),
     KindFilterChanged(KindFilter),
     ArchFilterChanged(LinuxArchFilter),
+    LibrarySearchChanged(String),
+    LibraryKindFilterChanged(KindFilter),
     LibraryScopeChanged(LibraryScope),
     ViewModeChanged(ViewMode),
     ToggleHideDeprecated(bool),
@@ -121,6 +123,8 @@ pub struct BrewLinuxApp {
     search_query: String,
     kind_filter: KindFilter,
     arch_filter: LinuxArchFilter,
+    library_search_query: String,
+    library_kind_filter: KindFilter,
     library_scope: LibraryScope,
     view_mode: ViewMode,
     hide_deprecated: bool,
@@ -167,6 +171,8 @@ impl BrewLinuxApp {
             search_query: String::new(),
             kind_filter: KindFilter::All,
             arch_filter: cfg.parsed_arch_filter(),
+            library_search_query: String::new(),
+            library_kind_filter: KindFilter::All,
             library_scope: LibraryScope::All,
             view_mode: ViewMode::List,
             hide_deprecated: cfg.hide_deprecated,
@@ -367,6 +373,14 @@ impl BrewLinuxApp {
                 self.discover_limit = PAGE_SIZE;
                 self.save_config();
                 self.prefetch_visible_discover_icons()
+            }
+            Message::LibrarySearchChanged(q) => {
+                self.library_search_query = q;
+                Task::none()
+            }
+            Message::LibraryKindFilterChanged(kf) => {
+                self.library_kind_filter = kf;
+                Task::none()
             }
             Message::LibraryScopeChanged(scope) => {
                 self.library_scope = scope;
@@ -704,6 +718,9 @@ impl BrewLinuxApp {
                 if self.selected_package.is_some() {
                     self.selected_package = None;
                     self.confirm_uninstall = None;
+                } else if self.tab == SidebarTab::Library && !self.library_search_query.is_empty()
+                {
+                    self.library_search_query.clear();
                 } else if !self.search_query.is_empty() {
                     self.search_query.clear();
                     self.discover_limit = PAGE_SIZE;

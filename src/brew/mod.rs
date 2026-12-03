@@ -129,8 +129,12 @@ pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String>
         return Err(format!("brew info failed: {}", stderr.trim()));
     }
 
-    let parsed: BrewInfoV2 = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Failed to parse brew info JSON: {e}"))?;
+    parse_installed_json(&output.stdout)
+}
+
+fn parse_installed_json(bytes: &[u8]) -> Result<Vec<Package>, String> {
+    let parsed: BrewInfoV2 =
+        serde_json::from_slice(bytes).map_err(|e| format!("Failed to parse brew info JSON: {e}"))?;
 
     let mut packages = Vec::new();
 
@@ -142,7 +146,7 @@ pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String>
             .unwrap_or(false);
         let installed_as_dependency = installed_entry
             .and_then(|i| i.installed_as_dependency)
-            .unwrap_or(false);
+            .unwrap_or_else(|| installed_entry.is_some() && !installed_on_request);
 
         packages.push(Package {
             display_name: f.name.clone(),
@@ -758,4 +762,53 @@ struct InstalledCask {
     deprecated: bool,
     #[serde(default)]
     disabled: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_installed_marks_non_requested_formulae_as_dependencies() {
+        let json = br#"{
+            "formulae": [
+                {
+                    "name": "node",
+                    "full_name": "node",
+                    "tap": "homebrew/core",
+                    "versions": { "stable": "22.0.0" },
+                    "installed": [{ "version": "22.0.0", "installed_on_request": true }]
+                },
+                {
+                    "name": "abseil",
+                    "full_name": "abseil",
+                    "tap": "homebrew/core",
+                    "versions": { "stable": "20260817.0" },
+                    "installed": [{ "version": "20260817.0", "installed_on_request": false }]
+                }
+            ],
+            "casks": [
+                {
+                    "token": "podman-desktop",
+                    "name": ["Podman Desktop"],
+                    "tap": "prudviteja99/tools",
+                    "version": "1.31.0",
+                    "installed": "1.31.0"
+                }
+            ]
+        }"#;
+
+        let pkgs = parse_installed_json(json).expect("valid brew info json");
+        let node = pkgs.iter().find(|p| p.name == "node").unwrap();
+        assert!(node.installed_on_request);
+        assert!(!node.installed_as_dependency);
+
+        let abseil = pkgs.iter().find(|p| p.name == "abseil").unwrap();
+        assert!(!abseil.installed_on_request);
+        assert!(abseil.installed_as_dependency);
+
+        let cask = pkgs.iter().find(|p| p.name == "podman-desktop").unwrap();
+        assert!(cask.installed_on_request);
+        assert!(!cask.installed_as_dependency);
+    }
 }
