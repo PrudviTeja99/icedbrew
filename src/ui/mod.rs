@@ -56,7 +56,6 @@ pub enum Message {
     EnvProbed(BrewEnvironment),
     InstalledLoaded(Result<Vec<Package>, String>),
     SelectTab(SidebarTab),
-    BrowseLinuxCasks,
     SearchChanged(String),
     KindFilterChanged(KindFilter),
     ArchFilterChanged(LinuxArchFilter),
@@ -352,12 +351,6 @@ impl BrewLinuxApp {
                     return self.prefetch_installed_icons();
                 }
                 Task::none()
-            }
-            Message::BrowseLinuxCasks => {
-                self.tab = SidebarTab::Discover;
-                self.kind_filter = KindFilter::Casks;
-                self.discover_limit = PAGE_SIZE;
-                self.prefetch_visible_discover_icons()
             }
             Message::SearchChanged(q) => {
                 self.search_query = q;
