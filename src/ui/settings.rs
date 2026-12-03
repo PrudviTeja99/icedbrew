@@ -124,25 +124,7 @@ impl BrewLinuxApp {
                 container(
                     column![
                         text("System Maintenance & Taps").size(16).color(c.text_primary),
-                        row![
-                            button(text("Health Check").size(12))
-                                .style(theme::secondary_button_style(dark))
-                                .padding([7, 12])
-                                .on_press(Message::RunDoctor),
-                            button(text("Check Cache Size").size(12))
-                                .style(theme::secondary_button_style(dark))
-                                .padding([7, 12])
-                                .on_press(Message::CheckCleanupPreview),
-                            button(text("Clear Cache").size(12))
-                                .style(theme::secondary_button_style(dark))
-                                .padding([7, 12])
-                                .on_press(Message::RunCleanup),
-                            button(text("Backup Package List").size(12))
-                                .style(theme::secondary_button_style(dark))
-                                .padding([7, 12])
-                                .on_press(Message::ExportBrewfile),
-                        ]
-                        .spacing(8),
+                        self.view_maintenance_actions(12.0, [7, 12]),
                         text(
                             self.cleanup_preview
                                 .as_deref()
