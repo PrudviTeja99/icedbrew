@@ -235,13 +235,13 @@ impl BrewLinuxApp {
             .push(cask_cards)
             .padding(Padding {
                 top: 0.0,
-                right: 12.0,
+                right: 0.0,
                 bottom: 8.0,
                 left: 0.0,
             });
 
         scrollable(dash_col)
-            .direction(theme::thin_scrollbar())
+            .direction(theme::hidden_scrollbar())
             .style(theme::scrollbar_style(dark))
             .into()
     }

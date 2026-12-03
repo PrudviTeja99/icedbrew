@@ -226,7 +226,7 @@ impl BrewLinuxApp {
             ]
             .spacing(14),
         )
-        .direction(theme::thin_scrollbar())
+        .direction(theme::hidden_scrollbar())
         .style(theme::scrollbar_style(dark))
         .into()
     }

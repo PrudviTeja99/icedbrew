@@ -276,6 +276,15 @@ pub fn thin_scrollbar() -> scrollable::Direction {
     )
 }
 
+pub fn hidden_scrollbar() -> scrollable::Direction {
+    scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(0)
+            .scroller_width(0)
+            .margin(0),
+    )
+}
+
 pub fn scrollbar_style(dark: bool) -> impl Fn(&Theme, scrollable::Status) -> scrollable::Style {
     let c = colors(dark);
     move |_, status| {
