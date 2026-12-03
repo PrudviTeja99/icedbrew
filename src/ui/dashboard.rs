@@ -72,10 +72,7 @@ impl BrewLinuxApp {
                     .style(theme::secondary_button_style(dark))
                     .padding([8, 14])
                     .on_press(Message::RunBrewUpdate),
-                button(text("Upgrade All").size(13))
-                    .style(theme::accent_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::RunUpgradeAll),
+                self.view_upgrade_all_button([8, 14]),
                 button(text("Doctor").size(13))
                     .style(theme::secondary_button_style(dark))
                     .padding([8, 14])
@@ -166,10 +163,7 @@ impl BrewLinuxApp {
                                 ]
                                 .spacing(2)
                                 .width(Length::Fill),
-                                button(text("Upgrade").size(11))
-                                    .style(theme::accent_button_style(dark))
-                                    .padding([5, 10])
-                                    .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind)),
+                                self.view_upgrade_action(pkg, 11.0, [5, 10]),
                             ]
                             .spacing(10)
                             .align_y(Alignment::Center),

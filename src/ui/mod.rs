@@ -455,6 +455,16 @@ impl BrewLinuxApp {
                 self.spawn_brew_job(args)
             }
             Message::UpgradePackage(name, kind) => {
+                let target_full_name = self
+                    .installed
+                    .iter()
+                    .find(|p| p.kind == kind && (p.name == name || p.full_name == name))
+                    .map(|p| p.full_name.as_str())
+                    .unwrap_or(&name);
+                if self.is_upgrading_all() || self.is_upgrading_target(&name, target_full_name, kind)
+                {
+                    return Task::none();
+                }
                 self.spawn_brew_job(vec![
                     "upgrade".to_string(),
                     kind.brew_flag().to_string(),
@@ -471,6 +481,9 @@ impl BrewLinuxApp {
             }
             Message::RunBrewUpdate => self.spawn_brew_job(vec!["update".to_string()]),
             Message::RunUpgradeAll => {
+                if self.is_upgrading_all() {
+                    return Task::none();
+                }
                 let mut args = vec!["upgrade".to_string()];
                 if self.greedy_upgrade {
                     args.push("--greedy".to_string());
@@ -808,6 +821,22 @@ impl BrewLinuxApp {
             .unwrap_or_else(Task::none)
     }
 
+    pub(super) fn is_upgrading_all(&self) -> bool {
+        self.jobs.iter().any(is_upgrade_all_job)
+    }
+
+    pub(super) fn is_upgrading_package(&self, pkg: &Package) -> bool {
+        pkg.outdated
+            && (self.is_upgrading_all()
+                || self.is_upgrading_target(&pkg.name, &pkg.full_name, pkg.kind))
+    }
+
+    fn is_upgrading_target(&self, name: &str, full_name: &str, kind: PackageKind) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| is_upgrade_target_job(j, name, full_name, kind))
+    }
+
     fn refresh_installed_task(&mut self) -> Task<Message> {
         let Some(path) = self.env.path_used.as_ref().map(PathBuf::from) else {
             self.installed_loading = false;
@@ -966,4 +995,81 @@ fn stream_worker() -> impl iced::futures::Stream<Item = Message> {
             let _ = output.send(Message::StreamTick(ev)).await;
         }
     })
+}
+
+fn is_upgrade_all_job(job: &JobOutput) -> bool {
+    job.running && (job.command == "brew upgrade" || job.command == "brew upgrade --greedy")
+}
+
+fn is_upgrade_target_job(job: &JobOutput, name: &str, full_name: &str, kind: PackageKind) -> bool {
+    if !job.running {
+        return false;
+    }
+    let flag = kind.brew_flag();
+    let mut parts = job.command.split_whitespace();
+    matches!(
+        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some("brew"), Some("upgrade"), Some(f), Some(target), None)
+            if f == flag && (target == name || target == full_name)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_job(command: &str, running: bool) -> JobOutput {
+        JobOutput {
+            id: 1,
+            command: command.to_string(),
+            lines: Vec::new(),
+            running,
+            exit_code: None,
+            started_at: "00:00:00".to_string(),
+            progress: 0.0,
+            stage: String::new(),
+        }
+    }
+
+    #[test]
+    fn upgrade_all_matches_running_upgrade_all_commands() {
+        assert!(is_upgrade_all_job(&fake_job("brew upgrade", true)));
+        assert!(is_upgrade_all_job(&fake_job("brew upgrade --greedy", true)));
+        assert!(!is_upgrade_all_job(&fake_job("brew upgrade", false)));
+        assert!(!is_upgrade_all_job(&fake_job(
+            "brew upgrade --cask firefox",
+            true
+        )));
+    }
+
+    #[test]
+    fn upgrade_target_matches_exact_kind_and_token() {
+        let running = fake_job("brew upgrade --formula node", true);
+        assert!(is_upgrade_target_job(
+            &running,
+            "node",
+            "node",
+            PackageKind::Formula
+        ));
+        assert!(!is_upgrade_target_job(
+            &running,
+            "node@22",
+            "node@22",
+            PackageKind::Formula
+        ));
+        assert!(!is_upgrade_target_job(
+            &running,
+            "node",
+            "node",
+            PackageKind::Cask
+        ));
+
+        let finished = fake_job("brew upgrade --formula node", false);
+        assert!(!is_upgrade_target_job(
+            &finished,
+            "node",
+            "node",
+            PackageKind::Formula
+        ));
+    }
 }

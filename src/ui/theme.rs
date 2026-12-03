@@ -217,13 +217,14 @@ pub fn pill_tab_style(dark: bool, active: bool) -> impl Fn(&Theme, button::Statu
 pub fn accent_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     let c = colors(dark);
     move |_, status| {
-        let bg = match status {
-            button::Status::Hovered => rgb8(217, 119, 6),
-            _ => c.accent,
+        let (bg, text_color) = match status {
+            button::Status::Hovered => (rgb8(217, 119, 6), rgb8(17, 24, 39)),
+            button::Status::Disabled => (c.accent_soft, c.accent),
+            _ => (c.accent, rgb8(17, 24, 39)),
         };
         button::Style {
             background: Some(bg.into()),
-            text_color: rgb8(17, 24, 39),
+            text_color,
             border: Border {
                 radius: 8.0.into(),
                 ..Default::default()
