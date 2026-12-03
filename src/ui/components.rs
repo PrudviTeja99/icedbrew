@@ -97,6 +97,34 @@ impl BrewLinuxApp {
         }
     }
 
+    pub(super) fn view_maintenance_actions<'a>(
+        &self,
+        font_size: f32,
+        pad: [u16; 2],
+    ) -> Element<'a, Message> {
+        let dark = self.dark_mode;
+        row![
+            button(text("Health Check").size(font_size))
+                .style(theme::secondary_button_style(dark))
+                .padding(pad)
+                .on_press(Message::RunDoctor),
+            button(text("Check Cache Size").size(font_size))
+                .style(theme::secondary_button_style(dark))
+                .padding(pad)
+                .on_press(Message::CheckCleanupPreview),
+            button(text("Clear Cache").size(font_size))
+                .style(theme::secondary_button_style(dark))
+                .padding(pad)
+                .on_press(Message::RunCleanup),
+            button(text("Backup Package List").size(font_size))
+                .style(theme::secondary_button_style(dark))
+                .padding(pad)
+                .on_press(Message::ExportBrewfile),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     pub(super) fn view_package_row<'a>(
         &self,
         pkg: &'a Package,

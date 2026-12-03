@@ -1,5 +1,5 @@
 use iced::widget::{
-    button, column, container, horizontal_space, row, scrollable, text, Column,
+    button, column, container, horizontal_rule, horizontal_space, row, scrollable, text, Column,
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 
@@ -283,6 +283,20 @@ impl BrewLinuxApp {
                     .width(Length::Fill),
                 ]
                 .spacing(16),
+                horizontal_rule(1),
+                row![
+                    self.view_maintenance_actions(12.0, [6, 11]),
+                    horizontal_space(),
+                    text(
+                        self.cleanup_preview
+                            .as_deref()
+                            .unwrap_or("Saves backup to ~/Brewfile")
+                    )
+                    .size(11)
+                    .color(c.text_muted),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
             ]
             .spacing(10),
         )
