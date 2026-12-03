@@ -413,6 +413,9 @@ impl BrewLinuxApp {
                 Task::none()
             }
             Message::InstallPackage(name, kind) => {
+                if self.is_target_busy(&name, kind) {
+                    return Task::none();
+                }
                 self.spawn_brew_job(vec![
                     "install".to_string(),
                     kind.brew_flag().to_string(),
@@ -420,6 +423,9 @@ impl BrewLinuxApp {
                 ])
             }
             Message::ReinstallPackage(name, kind) => {
+                if self.is_target_busy(&name, kind) {
+                    return Task::none();
+                }
                 self.spawn_brew_job(vec![
                     "reinstall".to_string(),
                     kind.brew_flag().to_string(),
@@ -427,6 +433,9 @@ impl BrewLinuxApp {
                 ])
             }
             Message::RequestUninstall(name, kind) => {
+                if self.is_target_busy(&name, kind) {
+                    return Task::none();
+                }
                 self.confirm_uninstall = Some((name, kind));
                 self.uninstall_zap = false;
                 Task::none()
@@ -444,6 +453,9 @@ impl BrewLinuxApp {
                 let zap = self.uninstall_zap;
                 self.confirm_uninstall = None;
                 self.uninstall_zap = false;
+                if self.is_target_busy(&name, kind) {
+                    return Task::none();
+                }
                 let mut args = vec![
                     "uninstall".to_string(),
                     kind.brew_flag().to_string(),
@@ -455,14 +467,7 @@ impl BrewLinuxApp {
                 self.spawn_brew_job(args)
             }
             Message::UpgradePackage(name, kind) => {
-                let target_full_name = self
-                    .installed
-                    .iter()
-                    .find(|p| p.kind == kind && (p.name == name || p.full_name == name))
-                    .map(|p| p.full_name.as_str())
-                    .unwrap_or(&name);
-                if self.is_upgrading_all() || self.is_upgrading_target(&name, target_full_name, kind)
-                {
+                if self.is_target_busy(&name, kind) {
                     return Task::none();
                 }
                 self.spawn_brew_job(vec![
@@ -472,6 +477,9 @@ impl BrewLinuxApp {
                 ])
             }
             Message::PinPackage(name, kind, pin) => {
+                if self.is_target_busy(&name, kind) {
+                    return Task::none();
+                }
                 let verb = if pin { "pin" } else { "unpin" };
                 self.spawn_brew_job(vec![
                     verb.to_string(),
@@ -484,9 +492,41 @@ impl BrewLinuxApp {
                 if self.is_upgrading_all() {
                     return Task::none();
                 }
+                let outdated: Vec<&Package> = self
+                    .installed
+                    .iter()
+                    .filter(|p| p.outdated && !p.pinned)
+                    .collect();
+                let any_busy = outdated.iter().any(|p| self.package_busy_action(p).is_some());
+                if !any_busy {
+                    let mut args = vec!["upgrade".to_string()];
+                    if self.greedy_upgrade {
+                        args.push("--greedy".to_string());
+                    }
+                    return self.spawn_brew_job(args);
+                }
+                let remaining: Vec<&Package> = outdated
+                    .into_iter()
+                    .filter(|p| self.package_busy_action(p).is_none())
+                    .collect();
+                if remaining.is_empty() {
+                    return Task::none();
+                }
+                let all_formulae = remaining.iter().all(|p| p.kind == PackageKind::Formula);
+                let all_casks = remaining.iter().all(|p| p.kind == PackageKind::Cask);
                 let mut args = vec!["upgrade".to_string()];
-                if self.greedy_upgrade {
+                if all_formulae {
+                    args.push("--formula".to_string());
+                } else if all_casks {
+                    args.push("--cask".to_string());
+                    if self.greedy_upgrade {
+                        args.push("--greedy".to_string());
+                    }
+                } else if self.greedy_upgrade {
                     args.push("--greedy".to_string());
+                }
+                for pkg in remaining {
+                    args.push(pkg.full_name.clone());
                 }
                 self.spawn_brew_job(args)
             }
@@ -825,16 +865,46 @@ impl BrewLinuxApp {
         self.jobs.iter().any(is_upgrade_all_job)
     }
 
-    pub(super) fn is_upgrading_package(&self, pkg: &Package) -> bool {
-        pkg.outdated
-            && (self.is_upgrading_all()
-                || self.is_upgrading_target(&pkg.name, &pkg.full_name, pkg.kind))
+    pub(super) fn upgrade_all_counts(&self) -> (usize, usize) {
+        let mut busy = 0;
+        let mut remaining = 0;
+        for pkg in self.installed.iter().filter(|p| p.outdated && !p.pinned) {
+            if self.package_busy_action(pkg).is_some() {
+                busy += 1;
+            } else {
+                remaining += 1;
+            }
+        }
+        (busy, remaining)
     }
 
-    fn is_upgrading_target(&self, name: &str, full_name: &str, kind: PackageKind) -> bool {
+    pub(super) fn package_matching_job(&self, pkg: &Package) -> Option<(&JobOutput, PackageJobAction)> {
         self.jobs
             .iter()
-            .any(|j| is_upgrade_target_job(j, name, full_name, kind))
+            .find_map(|job| match_package_job(job, pkg).map(|action| (job, action)))
+    }
+
+    pub(super) fn package_busy_action(&self, pkg: &Package) -> Option<PackageJobAction> {
+        self.package_matching_job(pkg).map(|(_, action)| action)
+    }
+
+    fn is_target_busy(&self, name: &str, kind: PackageKind) -> bool {
+        let short = name.rsplit('/').next().unwrap_or(name);
+        let full = self
+            .installed
+            .iter()
+            .find(|p| p.kind == kind && (p.name == short || p.full_name == name))
+            .map(|p| p.full_name.as_str())
+            .unwrap_or(name);
+        let outdated = self
+            .installed
+            .iter()
+            .find(|p| p.kind == kind && (p.name == short || p.full_name == name))
+            .map(|p| p.outdated && !p.pinned)
+            .unwrap_or(false);
+        self.jobs
+            .iter()
+            .any(|job| match_target_job(job, short, full, kind, outdated).is_some())
     }
 
     fn refresh_installed_task(&mut self) -> Task<Message> {
@@ -997,21 +1067,135 @@ fn stream_worker() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageJobAction {
+    Installing,
+    Reinstalling,
+    Upgrading,
+    Uninstalling,
+    Pinning,
+}
+
+impl PackageJobAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            PackageJobAction::Installing => "Installing...",
+            PackageJobAction::Reinstalling => "Reinstalling...",
+            PackageJobAction::Upgrading => "Upgrading...",
+            PackageJobAction::Uninstalling => "Uninstalling...",
+            PackageJobAction::Pinning => "Updating...",
+        }
+    }
+}
+
 fn is_upgrade_all_job(job: &JobOutput) -> bool {
     job.running && (job.command == "brew upgrade" || job.command == "brew upgrade --greedy")
 }
 
-fn is_upgrade_target_job(job: &JobOutput, name: &str, full_name: &str, kind: PackageKind) -> bool {
-    if !job.running {
-        return false;
-    }
-    let flag = kind.brew_flag();
-    let mut parts = job.command.split_whitespace();
-    matches!(
-        (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()),
-        (Some("brew"), Some("upgrade"), Some(f), Some(target), None)
-            if f == flag && (target == name || target == full_name)
+fn target_matches(token: &str, name: &str, full_name: &str) -> bool {
+    token == name || token == full_name || token.rsplit('/').next().unwrap_or(token) == name
+}
+
+fn match_package_job(job: &JobOutput, pkg: &Package) -> Option<PackageJobAction> {
+    match_target_job(
+        job,
+        &pkg.name,
+        &pkg.full_name,
+        pkg.kind,
+        pkg.outdated && !pkg.pinned,
     )
+}
+
+fn match_target_job(
+    job: &JobOutput,
+    name: &str,
+    full_name: &str,
+    kind: PackageKind,
+    outdated_unpinned: bool,
+) -> Option<PackageJobAction> {
+    if !job.running {
+        return None;
+    }
+    let parts: Vec<&str> = job.command.split_whitespace().collect();
+    if parts.first().copied() != Some("brew") {
+        return None;
+    }
+    let cmd = *parts.get(1)?;
+    let flag = kind.brew_flag();
+    match cmd {
+        "install" => match parts.as_slice() {
+            ["brew", "install", f, target]
+                if *f == flag && target_matches(target, name, full_name) =>
+            {
+                Some(PackageJobAction::Installing)
+            }
+            _ => None,
+        },
+        "reinstall" => match parts.as_slice() {
+            ["brew", "reinstall", f, target]
+                if *f == flag && target_matches(target, name, full_name) =>
+            {
+                Some(PackageJobAction::Reinstalling)
+            }
+            _ => None,
+        },
+        "uninstall" => match parts.as_slice() {
+            ["brew", "uninstall", f, target]
+                if *f == flag && target_matches(target, name, full_name) =>
+            {
+                Some(PackageJobAction::Uninstalling)
+            }
+            ["brew", "uninstall", f, "--zap", target]
+                if *f == flag && target_matches(target, name, full_name) =>
+            {
+                Some(PackageJobAction::Uninstalling)
+            }
+            _ => None,
+        },
+        "pin" | "unpin" => match parts.as_slice() {
+            ["brew", "pin" | "unpin", f, target]
+                if *f == flag && target_matches(target, name, full_name) =>
+            {
+                Some(PackageJobAction::Pinning)
+            }
+            _ => None,
+        },
+        "upgrade" => {
+            let rest = &parts[2..];
+            let has_formula_flag = rest.iter().any(|a| *a == "--formula" || *a == "--formulae");
+            let has_cask_flag = rest.iter().any(|a| *a == "--cask" || *a == "--casks");
+            let targets: Vec<&str> = rest
+                .iter()
+                .copied()
+                .filter(|a| !a.starts_with('-'))
+                .collect();
+            if targets.is_empty() {
+                if !outdated_unpinned {
+                    return None;
+                }
+                if (has_formula_flag && kind != PackageKind::Formula)
+                    || (has_cask_flag && kind != PackageKind::Cask)
+                {
+                    return None;
+                }
+                return Some(PackageJobAction::Upgrading);
+            }
+            if (has_formula_flag && kind != PackageKind::Formula)
+                || (has_cask_flag && kind != PackageKind::Cask)
+            {
+                return None;
+            }
+            if targets
+                .iter()
+                .any(|t| target_matches(t, name, full_name))
+            {
+                Some(PackageJobAction::Upgrading)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1043,33 +1227,65 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_target_matches_exact_kind_and_token() {
-        let running = fake_job("brew upgrade --formula node", true);
-        assert!(is_upgrade_target_job(
-            &running,
-            "node",
-            "node",
-            PackageKind::Formula
-        ));
-        assert!(!is_upgrade_target_job(
-            &running,
-            "node@22",
-            "node@22",
-            PackageKind::Formula
-        ));
-        assert!(!is_upgrade_target_job(
-            &running,
-            "node",
-            "node",
-            PackageKind::Cask
-        ));
+    fn target_job_matches_install_reinstall_uninstall_and_upgrade() {
+        let upg = fake_job("brew upgrade --formula node", true);
+        assert_eq!(
+            match_target_job(&upg, "node", "node", PackageKind::Formula, true),
+            Some(PackageJobAction::Upgrading)
+        );
+        assert_eq!(
+            match_target_job(&upg, "node@22", "node@22", PackageKind::Formula, true),
+            None
+        );
+        assert_eq!(
+            match_target_job(&upg, "node", "node", PackageKind::Cask, true),
+            None
+        );
+
+        let inst = fake_job("brew install --cask prudviteja99/tools/telegram-desktop", true);
+        assert_eq!(
+            match_target_job(
+                &inst,
+                "telegram-desktop",
+                "prudviteja99/tools/telegram-desktop",
+                PackageKind::Cask,
+                false
+            ),
+            Some(PackageJobAction::Installing)
+        );
+
+        let reinst = fake_job("brew reinstall --formula git", true);
+        assert_eq!(
+            match_target_job(&reinst, "git", "git", PackageKind::Formula, false),
+            Some(PackageJobAction::Reinstalling)
+        );
+
+        let uninst = fake_job("brew uninstall --cask --zap podman-desktop", true);
+        assert_eq!(
+            match_target_job(
+                &uninst,
+                "podman-desktop",
+                "prudviteja99/tools/podman-desktop",
+                PackageKind::Cask,
+                false
+            ),
+            Some(PackageJobAction::Uninstalling)
+        );
+
+        let multi = fake_job("brew upgrade --greedy git vlc", true);
+        assert_eq!(
+            match_target_job(&multi, "vlc", "vlc", PackageKind::Cask, true),
+            Some(PackageJobAction::Upgrading)
+        );
+        assert_eq!(
+            match_target_job(&multi, "firefox", "firefox", PackageKind::Cask, true),
+            None
+        );
 
         let finished = fake_job("brew upgrade --formula node", false);
-        assert!(!is_upgrade_target_job(
-            &finished,
-            "node",
-            "node",
-            PackageKind::Formula
-        ));
+        assert_eq!(
+            match_target_job(&finished, "node", "node", PackageKind::Formula, true),
+            None
+        );
     }
 }
