@@ -237,13 +237,23 @@ pub fn accent_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> but
 pub fn secondary_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     let c = colors(dark);
     move |_, status| {
-        let (bg, border_color) = match status {
+        let (bg, border_color, text_color) = match status {
             button::Status::Hovered => (
                 if dark {
                     rgb8(46, 56, 76)
                 } else {
                     rgb8(226, 232, 240)
                 },
+                c.text_muted,
+                c.text_primary,
+            ),
+            button::Status::Disabled => (
+                if dark {
+                    rgb8(26, 32, 46)
+                } else {
+                    rgb8(248, 250, 252)
+                },
+                c.border,
                 c.text_muted,
             ),
             _ => (
@@ -253,11 +263,12 @@ pub fn secondary_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> 
                     rgb8(241, 245, 249)
                 },
                 c.border,
+                c.text_primary,
             ),
         };
         button::Style {
             background: Some(bg.into()),
-            text_color: c.text_primary,
+            text_color,
             border: Border {
                 color: border_color,
                 width: 1.0,

@@ -6,9 +6,27 @@ use iced::{Alignment, Element, Length, Padding};
 
 use crate::types::{Package, PackageKind, ViewMode};
 
-use super::{theme, BrewLinuxApp, Message};
+use super::{theme, BrewLinuxApp, Message, PackageJobAction};
 
 impl BrewLinuxApp {
+    fn view_busy_badge<'a>(
+        &self,
+        action: PackageJobAction,
+        font_size: f32,
+        pad: [u16; 2],
+    ) -> Element<'a, Message> {
+        let c = theme::colors(self.dark_mode);
+        let (fg, bg) = if action == PackageJobAction::Uninstalling {
+            (c.danger, c.danger_soft)
+        } else {
+            (c.accent, c.accent_soft)
+        };
+        container(text(action.label()).size(font_size).color(fg))
+            .padding(pad)
+            .style(theme::badge_style(bg))
+            .into()
+    }
+
     pub(super) fn view_upgrade_action<'a>(
         &self,
         pkg: &Package,
@@ -16,12 +34,8 @@ impl BrewLinuxApp {
         pad: [u16; 2],
     ) -> Element<'a, Message> {
         let dark = self.dark_mode;
-        let c = theme::colors(dark);
-        if self.is_upgrading_package(pkg) {
-            container(text("Upgrading...").size(font_size).color(c.accent))
-                .padding(pad)
-                .style(theme::badge_style(c.accent_soft))
-                .into()
+        if let Some(action) = self.package_busy_action(pkg) {
+            self.view_busy_badge(action, font_size, pad)
         } else {
             button(text("Upgrade").size(font_size))
                 .style(theme::accent_button_style(dark))
@@ -33,10 +47,17 @@ impl BrewLinuxApp {
 
     pub(super) fn view_upgrade_all_button<'a>(&self, pad: [u16; 2]) -> Element<'a, Message> {
         let dark = self.dark_mode;
-        if self.is_upgrading_all() {
+        let (busy_count, remaining) = self.upgrade_all_counts();
+        if self.is_upgrading_all() || (busy_count > 0 && remaining == 0) {
             button(text("Upgrading...").size(13))
                 .style(theme::accent_button_style(dark))
                 .padding(pad)
+                .into()
+        } else if busy_count > 0 && remaining > 0 {
+            button(text(format!("Upgrade Rest ({remaining})")).size(13))
+                .style(theme::accent_button_style(dark))
+                .padding(pad)
+                .on_press(Message::RunUpgradeAll)
                 .into()
         } else {
             button(text("Upgrade All").size(13))
@@ -44,6 +65,35 @@ impl BrewLinuxApp {
                 .padding(pad)
                 .on_press(Message::RunUpgradeAll)
                 .into()
+        }
+    }
+
+    fn view_row_card_action<'a>(
+        &self,
+        pkg: &Package,
+        is_installed: bool,
+        pad: [u16; 2],
+    ) -> Option<Element<'a, Message>> {
+        let dark = self.dark_mode;
+        if let Some(action) = self.package_busy_action(pkg) {
+            Some(self.view_busy_badge(action, 11.0, pad))
+        } else if pkg.outdated {
+            Some(self.view_upgrade_action(pkg, 11.0, pad))
+        } else if !is_installed {
+            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
+                pkg.full_name.clone()
+            } else {
+                pkg.name.clone()
+            };
+            Some(
+                button(text("Install").size(11))
+                    .style(theme::secondary_button_style(dark))
+                    .padding(pad)
+                    .on_press(Message::InstallPackage(install_target, pkg.kind))
+                    .into(),
+            )
+        } else {
+            None
         }
     }
 
@@ -140,20 +190,8 @@ impl BrewLinuxApp {
         .spacing(8)
         .align_y(Alignment::Center);
 
-        if pkg.outdated {
-            right_col = right_col.push(self.view_upgrade_action(pkg, 11.0, [5, 10]));
-        } else if !is_installed {
-            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
-                pkg.full_name.clone()
-            } else {
-                pkg.name.clone()
-            };
-            right_col = right_col.push(
-                button(text("Install").size(11))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([5, 10])
-                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
-            );
+        if let Some(action_el) = self.view_row_card_action(pkg, is_installed, [5, 10]) {
+            right_col = right_col.push(action_el);
         }
 
         let content = row![
@@ -316,20 +354,8 @@ impl BrewLinuxApp {
         .spacing(6)
         .align_y(Alignment::Center);
 
-        if pkg.outdated {
-            footer = footer.push(self.view_upgrade_action(pkg, 11.0, [4, 10]));
-        } else if !is_installed {
-            let install_target = if is_custom_tap {
-                pkg.full_name.clone()
-            } else {
-                pkg.name.clone()
-            };
-            footer = footer.push(
-                button(text("Install").size(11))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([4, 10])
-                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
-            );
+        if let Some(action_el) = self.view_row_card_action(pkg, is_installed, [4, 10]) {
+            footer = footer.push(action_el);
         }
 
         let content = column![
@@ -418,8 +444,9 @@ impl BrewLinuxApp {
 
         let mut actions = Row::new().spacing(8);
         let mut uninstall_confirm_card: Option<Element<'_, Message>> = None;
+        let busy = self.package_busy_action(&pkg);
         if is_installed {
-            if confirming_uninstall {
+            if confirming_uninstall && busy.is_none() {
                 let mut confirm_col = column![
                     text(format!("Uninstall {}?", pkg.display_name))
                         .size(13)
@@ -455,37 +482,71 @@ impl BrewLinuxApp {
                 );
             } else {
                 if is_outdated {
-                    actions = actions.push(self.view_upgrade_action(&pkg, 13.0, [8, 14]));
+                    let upgrade_label = if busy == Some(PackageJobAction::Upgrading) {
+                        "Upgrading..."
+                    } else {
+                        "Upgrade"
+                    };
+                    let mut btn = button(text(upgrade_label).size(13))
+                        .style(theme::accent_button_style(dark))
+                        .padding([8, 14]);
+                    if busy.is_none() {
+                        btn = btn.on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind));
+                    }
+                    actions = actions.push(btn);
                 }
                 if pkg.kind == PackageKind::Formula {
-                    actions = actions.push(
-                        button(text(if is_pinned { "Unpin" } else { "Pin" }).size(13))
-                            .style(theme::secondary_button_style(dark))
-                            .padding([8, 14])
-                            .on_press(Message::PinPackage(
-                                pkg.name.clone(),
-                                pkg.kind,
-                                !is_pinned,
-                            )),
-                    );
+                    let pin_label = if busy == Some(PackageJobAction::Pinning) {
+                        "Updating..."
+                    } else if is_pinned {
+                        "Unpin"
+                    } else {
+                        "Pin"
+                    };
+                    let mut btn = button(text(pin_label).size(13))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([8, 14]);
+                    if busy.is_none() {
+                        btn = btn.on_press(Message::PinPackage(
+                            pkg.name.clone(),
+                            pkg.kind,
+                            !is_pinned,
+                        ));
+                    }
+                    actions = actions.push(btn);
                 }
                 let target_name = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
                     pkg.full_name.clone()
                 } else {
                     pkg.name.clone()
                 };
-                actions = actions.push(
-                    button(text("Reinstall").size(13))
-                        .style(theme::secondary_button_style(dark))
-                        .padding([8, 14])
-                        .on_press(Message::ReinstallPackage(target_name, pkg.kind)),
-                );
-                actions = actions.push(
-                    button(text("Uninstall").size(13))
-                        .style(button::danger)
-                        .padding([8, 14])
-                        .on_press(Message::RequestUninstall(pkg.name.clone(), pkg.kind)),
-                );
+                let reinstall_label = if busy == Some(PackageJobAction::Reinstalling) {
+                    "Reinstalling..."
+                } else {
+                    "Reinstall"
+                };
+                let mut reinstall_btn = button(text(reinstall_label).size(13))
+                    .style(theme::secondary_button_style(dark))
+                    .padding([8, 14]);
+                if busy.is_none() {
+                    reinstall_btn =
+                        reinstall_btn.on_press(Message::ReinstallPackage(target_name, pkg.kind));
+                }
+                actions = actions.push(reinstall_btn);
+
+                let uninstall_label = if busy == Some(PackageJobAction::Uninstalling) {
+                    "Uninstalling..."
+                } else {
+                    "Uninstall"
+                };
+                let mut uninstall_btn = button(text(uninstall_label).size(13))
+                    .style(button::danger)
+                    .padding([8, 14]);
+                if busy.is_none() {
+                    uninstall_btn =
+                        uninstall_btn.on_press(Message::RequestUninstall(pkg.name.clone(), pkg.kind));
+                }
+                actions = actions.push(uninstall_btn);
             }
         } else if pkg.kind == PackageKind::Cask && self.untrusted_taps.contains(&pkg.tap) {
             actions = actions.push(
@@ -500,12 +561,19 @@ impl BrewLinuxApp {
             } else {
                 pkg.name.clone()
             };
-            actions = actions.push(
-                button(text("Install").size(13))
-                    .style(theme::accent_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::InstallPackage(install_target, pkg.kind)),
-            );
+            let install_label = if busy == Some(PackageJobAction::Installing) {
+                "Installing..."
+            } else {
+                "Install"
+            };
+            let mut install_btn = button(text(install_label).size(13))
+                .style(theme::accent_button_style(dark))
+                .padding([8, 14]);
+            if busy.is_none() {
+                install_btn =
+                    install_btn.on_press(Message::InstallPackage(install_target, pkg.kind));
+            }
+            actions = actions.push(install_btn);
         }
 
         let is_official_tap = pkg.tap == "homebrew/core" || pkg.tap == "homebrew/cask";
@@ -601,9 +669,7 @@ impl BrewLinuxApp {
         }
         col = col.push(links_row).push(horizontal_rule(1));
 
-        if let Some(active_job) = self.jobs.iter().find(|j| {
-            j.running && (j.command.contains(&pkg.name) || j.command.contains(&pkg.full_name))
-        }) {
+        if let Some((active_job, _)) = self.package_matching_job(&pkg) {
             col = col.push(
                 container(
                     column![
