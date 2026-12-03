@@ -12,12 +12,28 @@ impl BrewLinuxApp {
     pub(super) fn view_library(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
-        let q = self.search_query.trim();
+        let q = self.library_search_query.trim();
+
+        let all_count = self
+            .installed
+            .iter()
+            .filter(|p| self.library_kind_filter.matches(p.kind))
+            .count();
+        let req_count = self
+            .installed
+            .iter()
+            .filter(|p| self.library_kind_filter.matches(p.kind) && p.installed_on_request)
+            .count();
+        let dep_count = self
+            .installed
+            .iter()
+            .filter(|p| self.library_kind_filter.matches(p.kind) && p.installed_as_dependency)
+            .count();
 
         let mut scored: Vec<(u8, &Package)> = self
             .installed
             .iter()
-            .filter(|p| self.kind_filter.matches(p.kind))
+            .filter(|p| self.library_kind_filter.matches(p.kind))
             .filter(|p| match self.library_scope {
                 LibraryScope::All => true,
                 LibraryScope::Requested => p.installed_on_request,
@@ -35,21 +51,21 @@ impl BrewLinuxApp {
         let filtered: Vec<&Package> = scored.into_iter().map(|(_, p)| p).collect();
 
         let scope_tabs = row![
-            button(text(LibraryScope::All.label()).size(12))
+            button(text(format!("{} ({all_count})", LibraryScope::All.label())).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
                     self.library_scope == LibraryScope::All
                 ))
                 .on_press(Message::LibraryScopeChanged(LibraryScope::All)),
-            button(text(LibraryScope::Requested.label()).size(12))
+            button(text(format!("{} ({req_count})", LibraryScope::Requested.label())).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
                     self.library_scope == LibraryScope::Requested
                 ))
                 .on_press(Message::LibraryScopeChanged(LibraryScope::Requested)),
-            button(text(LibraryScope::Dependencies.label()).size(12))
+            button(text(format!("{} ({dep_count})", LibraryScope::Dependencies.label())).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
@@ -77,28 +93,28 @@ impl BrewLinuxApp {
             .align_y(Alignment::Center),
             {
                 let mut search_row = row![
-                    text_input("Filter installed packages...", &self.search_query)
+                    text_input("Filter installed packages...", &self.library_search_query)
                         .id(text_input::Id::new(SEARCH_INPUT_ID))
-                        .on_input(Message::SearchChanged)
+                        .on_input(Message::LibrarySearchChanged)
                         .style(theme::text_input_style(dark))
                         .padding(10)
                         .width(Length::Fill),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center);
-                if !self.search_query.is_empty() {
+                if !self.library_search_query.is_empty() {
                     search_row = search_row.push(
                         button(text("Clear").size(12))
                             .style(theme::secondary_button_style(dark))
                             .padding([10, 12])
-                            .on_press(Message::SearchChanged(String::new())),
+                            .on_press(Message::LibrarySearchChanged(String::new())),
                     );
                 }
                 search_row.push(
                     pick_list(
                         [KindFilter::All, KindFilter::Formulae, KindFilter::Casks],
-                        Some(self.kind_filter),
-                        Message::KindFilterChanged,
+                        Some(self.library_kind_filter),
+                        Message::LibraryKindFilterChanged,
                     )
                     .style(theme::pick_list_style(dark))
                     .menu_style(theme::menu_style(dark))
@@ -177,7 +193,7 @@ impl BrewLinuxApp {
             checkbox("Greedy (casks)", self.greedy_upgrade)
                 .style(theme::checkbox_style(dark))
                 .on_toggle(Message::ToggleGreedyUpgrade),
-            button(text("Check Updates").size(13))
+            button(text("Check for Updates").size(13))
                 .style(theme::secondary_button_style(dark))
                 .padding([8, 14])
                 .on_press(Message::RunBrewUpdate),

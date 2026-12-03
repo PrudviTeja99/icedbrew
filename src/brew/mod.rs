@@ -129,8 +129,12 @@ pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String>
         return Err(format!("brew info failed: {}", stderr.trim()));
     }
 
-    let parsed: BrewInfoV2 = serde_json::from_slice(&output.stdout)
-        .map_err(|e| format!("Failed to parse brew info JSON: {e}"))?;
+    parse_installed_json(&output.stdout)
+}
+
+fn parse_installed_json(bytes: &[u8]) -> Result<Vec<Package>, String> {
+    let parsed: BrewInfoV2 =
+        serde_json::from_slice(bytes).map_err(|e| format!("Failed to parse brew info JSON: {e}"))?;
 
     let mut packages = Vec::new();
 
@@ -142,7 +146,7 @@ pub async fn fetch_installed(brew_path: PathBuf) -> Result<Vec<Package>, String>
             .unwrap_or(false);
         let installed_as_dependency = installed_entry
             .and_then(|i| i.installed_as_dependency)
-            .unwrap_or(false);
+            .unwrap_or_else(|| installed_entry.is_some() && !installed_on_request);
 
         packages.push(Package {
             display_name: f.name.clone(),
@@ -636,55 +640,70 @@ pub enum StreamEvent {
     Finished(u64, i32),
 }
 
-pub async fn run_brew_job(
+pub async fn run_brew_sequence(
     job_id: u64,
     brew_path: PathBuf,
-    args: Vec<String>,
+    commands: Vec<Vec<String>>,
     tx: mpsc::UnboundedSender<StreamEvent>,
 ) {
-    let mut cmd = brew_command(&brew_path);
-    cmd.args(&args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut last_code = 0;
+    for (idx, args) in commands.into_iter().enumerate() {
+        if idx > 0 {
+            let _ = tx.send(StreamEvent::Line(
+                job_id,
+                format!("\n$ brew {}", args.join(" ")),
+            ));
+        }
 
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = tx.send(StreamEvent::Line(job_id, format!("ERROR spawning brew: {e}")));
-            let _ = tx.send(StreamEvent::Finished(job_id, -1));
+        let mut cmd = brew_command(&brew_path);
+        cmd.args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = tx.send(StreamEvent::Line(job_id, format!("ERROR spawning brew: {e}")));
+                let _ = tx.send(StreamEvent::Finished(job_id, -1));
+                return;
+            }
+        };
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let tx_out = tx.clone();
+        let out_handle = tokio::spawn(async move {
+            if let Some(out) = stdout {
+                let mut lines = BufReader::new(out).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let _ = tx_out.send(StreamEvent::Line(job_id, line));
+                }
+            }
+        });
+
+        let tx_err = tx.clone();
+        let err_handle = tokio::spawn(async move {
+            if let Some(err) = stderr {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let _ = tx_err.send(StreamEvent::Line(job_id, line));
+                }
+            }
+        });
+
+        let status = child.wait().await;
+        let _ = out_handle.await;
+        let _ = err_handle.await;
+
+        last_code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        if last_code != 0 {
+            let _ = tx.send(StreamEvent::Finished(job_id, last_code));
             return;
         }
-    };
+    }
 
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let tx_out = tx.clone();
-    let out_handle = tokio::spawn(async move {
-        if let Some(out) = stdout {
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = tx_out.send(StreamEvent::Line(job_id, line));
-            }
-        }
-    });
-
-    let tx_err = tx.clone();
-    let err_handle = tokio::spawn(async move {
-        if let Some(err) = stderr {
-            let mut lines = BufReader::new(err).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let _ = tx_err.send(StreamEvent::Line(job_id, line));
-            }
-        }
-    });
-
-    let status = child.wait().await;
-    let _ = out_handle.await;
-    let _ = err_handle.await;
-
-    let code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
-    let _ = tx.send(StreamEvent::Finished(job_id, code));
+    let _ = tx.send(StreamEvent::Finished(job_id, last_code));
 }
 
 #[derive(Deserialize)]
@@ -758,4 +777,53 @@ struct InstalledCask {
     deprecated: bool,
     #[serde(default)]
     disabled: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_installed_marks_non_requested_formulae_as_dependencies() {
+        let json = br#"{
+            "formulae": [
+                {
+                    "name": "node",
+                    "full_name": "node",
+                    "tap": "homebrew/core",
+                    "versions": { "stable": "22.0.0" },
+                    "installed": [{ "version": "22.0.0", "installed_on_request": true }]
+                },
+                {
+                    "name": "abseil",
+                    "full_name": "abseil",
+                    "tap": "homebrew/core",
+                    "versions": { "stable": "20260817.0" },
+                    "installed": [{ "version": "20260817.0", "installed_on_request": false }]
+                }
+            ],
+            "casks": [
+                {
+                    "token": "podman-desktop",
+                    "name": ["Podman Desktop"],
+                    "tap": "prudviteja99/tools",
+                    "version": "1.31.0",
+                    "installed": "1.31.0"
+                }
+            ]
+        }"#;
+
+        let pkgs = parse_installed_json(json).expect("valid brew info json");
+        let node = pkgs.iter().find(|p| p.name == "node").unwrap();
+        assert!(node.installed_on_request);
+        assert!(!node.installed_as_dependency);
+
+        let abseil = pkgs.iter().find(|p| p.name == "abseil").unwrap();
+        assert!(!abseil.installed_on_request);
+        assert!(abseil.installed_as_dependency);
+
+        let cask = pkgs.iter().find(|p| p.name == "podman-desktop").unwrap();
+        assert!(cask.installed_on_request);
+        assert!(!cask.installed_as_dependency);
+    }
 }

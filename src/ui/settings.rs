@@ -123,17 +123,21 @@ impl BrewLinuxApp {
                 .style(theme::card_style(dark)),
                 container(
                     column![
-                        text("Maintenance & Taps").size(16).color(c.text_primary),
+                        text("System Maintenance & Taps").size(16).color(c.text_primary),
                         row![
-                            button(text("Preview Cleanup Space").size(12))
+                            button(text("Health Check").size(12))
+                                .style(theme::secondary_button_style(dark))
+                                .padding([7, 12])
+                                .on_press(Message::RunDoctor),
+                            button(text("Check Cache Size").size(12))
                                 .style(theme::secondary_button_style(dark))
                                 .padding([7, 12])
                                 .on_press(Message::CheckCleanupPreview),
-                            button(text("Run Cleanup").size(12))
+                            button(text("Clear Cache").size(12))
                                 .style(theme::secondary_button_style(dark))
                                 .padding([7, 12])
                                 .on_press(Message::RunCleanup),
-                            button(text("Export ~/Brewfile").size(12))
+                            button(text("Backup Package List").size(12))
                                 .style(theme::secondary_button_style(dark))
                                 .padding([7, 12])
                                 .on_press(Message::ExportBrewfile),
@@ -142,7 +146,7 @@ impl BrewLinuxApp {
                         text(
                             self.cleanup_preview
                                 .as_deref()
-                                .unwrap_or("Click Preview Cleanup Space to check reclaimable cache size")
+                                .unwrap_or("Health Check diagnoses Homebrew issues • Clear Cache frees old downloads • Backup saves ~/Brewfile")
                         )
                         .size(12)
                         .color(c.text_muted),
