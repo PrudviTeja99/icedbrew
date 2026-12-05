@@ -106,6 +106,7 @@ pub enum Message {
     RestartApp,
     OpenUrl(String),
     IconFetched(Result<DecodedIcon, String>),
+    IconsPreloaded(Vec<DecodedIcon>),
     FocusSearch,
     EscapePressed,
     StreamTick(StreamEvent),
@@ -221,8 +222,16 @@ impl BrewLinuxApp {
         };
         let probe = Task::perform(brew::probe_environment(probe_arg), Message::EnvProbed);
         let check_upd = Task::perform(updater::check_for_update(), Message::UpdateCheckResult);
+        let preload_icons = Task::perform(
+            async {
+                tokio::task::spawn_blocking(icons::load_all_cached_icons)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::IconsPreloaded,
+        );
 
-        (app, Task::batch([load_cat, probe, check_upd]))
+        (app, Task::batch([load_cat, probe, check_upd, preload_icons]))
     }
 
     pub fn title(&self) -> String {
@@ -751,6 +760,16 @@ impl BrewLinuxApp {
                 }
                 Task::none()
             }
+            Message::IconsPreloaded(icons) => {
+                for icon in icons {
+                    self.icon_cache
+                        .entry((icon.name, icon.kind))
+                        .or_insert_with(|| {
+                            image::Handle::from_rgba(icon.width, icon.height, icon.rgba)
+                        });
+                }
+                Task::none()
+            }
             Message::FocusSearch => {
                 if self.tab != SidebarTab::Discover && self.tab != SidebarTab::Library {
                     self.tab = SidebarTab::Discover;
@@ -889,7 +908,6 @@ impl BrewLinuxApp {
         let candidates: Vec<(String, PackageKind, Option<String>)> = self
             .custom_tap_packages
             .iter()
-            .take(36)
             .map(|p| (p.name.clone(), p.kind, p.homepage.clone()))
             .collect();
         let mut tasks = Vec::new();
