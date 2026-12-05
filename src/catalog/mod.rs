@@ -154,6 +154,10 @@ impl LinuxCatalog {
                 .unwrap_or_default();
             let source_url = build_brew_github_url(&c.tap, c.ruby_source_path.as_deref());
             let upstream_url = extract_cask_linux_url(&c.variations).or(c.url);
+            let deprecated =
+                extract_cask_linux_flag(&c.variations, &linux_arches, "deprecated", c.deprecated);
+            let disabled =
+                extract_cask_linux_flag(&c.variations, &linux_arches, "disabled", c.disabled);
             packages.push(Package {
                 name: c.token.clone(),
                 full_name: c.token,
@@ -171,8 +175,8 @@ impl LinuxCatalog {
                 pinned: false,
                 installed_on_request: false,
                 installed_as_dependency: false,
-                deprecated: c.deprecated,
-                disabled: c.disabled,
+                deprecated,
+                disabled,
                 linux_arches,
                 dependencies: deps,
                 conflicts_with: Vec::new(),
@@ -321,6 +325,41 @@ fn build_brew_github_url(tap: &str, ruby_source_path: Option<&str>) -> Option<St
         _ => return None,
     };
     Some(format!("https://github.com/{repo}/blob/HEAD/{rel}"))
+}
+
+fn extract_cask_linux_flag(
+    variations: &Option<HashMap<String, Value>>,
+    linux_arches: &[String],
+    field: &str,
+    top_default: bool,
+) -> bool {
+    let Some(vars) = variations.as_ref() else {
+        return top_default;
+    };
+    let preferred = if cfg!(target_arch = "aarch64") {
+        "arm64_linux"
+    } else {
+        "x86_64_linux"
+    };
+    if linux_arches.iter().any(|a| a == preferred) {
+        if let Some(flag) = vars
+            .get(preferred)
+            .and_then(|v| v.get(field))
+            .and_then(|b| b.as_bool())
+        {
+            return flag;
+        }
+    }
+    for arch in linux_arches {
+        if let Some(flag) = vars
+            .get(arch)
+            .and_then(|v| v.get(field))
+            .and_then(|b| b.as_bool())
+        {
+            return flag;
+        }
+    }
+    top_default
 }
 
 fn extract_cask_linux_url(variations: &Option<HashMap<String, Value>>) -> Option<String> {
