@@ -58,6 +58,44 @@ pub fn cached_icon_path(name: &str, kind: PackageKind) -> Option<PathBuf> {
     Some(base.join(format!("{prefix}_{safe_name}.png")))
 }
 
+pub fn load_all_cached_icons() -> Vec<DecodedIcon> {
+    let Some(base) = dirs::cache_dir().map(|d| d.join("icedbrew").join("icons")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(&base) else {
+        return Vec::new();
+    };
+    let mut icons = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("png") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let (kind, name) = if let Some(n) = stem.strip_prefix("cask_") {
+            (PackageKind::Cask, n.to_string())
+        } else if let Some(n) = stem.strip_prefix("formula_") {
+            (PackageKind::Formula, n.to_string())
+        } else {
+            continue;
+        };
+        if let Ok(bytes) = std::fs::read(&path) {
+            if let Some((width, height, rgba, _)) = decode_and_resize(&bytes) {
+                icons.push(DecodedIcon {
+                    name,
+                    kind,
+                    width,
+                    height,
+                    rgba,
+                });
+            }
+        }
+    }
+    icons
+}
+
 fn miss_marker_path(icon_path: &std::path::Path) -> PathBuf {
     icon_path.with_extension("miss")
 }
