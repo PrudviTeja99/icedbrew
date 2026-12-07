@@ -20,7 +20,21 @@
 
 ---
 
-**IcedBrew** brings an App Store-style graphical experience to [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux), built from the ground up in pure Rust with [`iced`](https://iced.rs) and packaged as a portable **AppImage** for `x86_64` and `aarch64` Linux machines.
+**IcedBrew** brings an App Store-style graphical experience to [Homebrew on Linux](https://docs.brew.sh/Homebrew-on-Linux), built in pure Rust with [`iced`](https://iced.rs) and packaged as a portable **AppImage** for `x86_64` and `aarch64` Linux machines.
+
+## Screenshots
+
+![IcedBrew Dashboard](docs/screenshots/dashboard.png)
+
+<details>
+<summary>More screenshots (Discover &amp; Updates)</summary>
+
+![IcedBrew Discover](docs/screenshots/discover.png)
+![IcedBrew Updates](docs/screenshots/updates.png)
+
+</details>
+
+---
 
 ## Why IcedBrew?
 
@@ -56,7 +70,7 @@ chmod +x icedbrew-*-x86_64.AppImage
 
 | Area | Highlights |
 | --- | --- |
-| **Dashboard** | Live Linuxbrew environment probe, installed/outdated stats, Linux Casks spotlight, and one-click `brew update`, `upgrade`, `doctor`, `cleanup`, and `~/Brewfile` export. |
+| **Dashboard** | Live Linuxbrew environment probe, installed/outdated stats, updates preview, and one-click `brew update`, `upgrade`, `doctor`, `cleanup`, and `~/Brewfile` backup. |
 | **Discover (Linux)** | List & Grid views, relevance-ranked multi-token search, filters by kind (`All`, `Formulae`, `Casks`), Linux architecture (`Auto`, `x86_64_linux`, `arm64_linux`, `All Linux`), and deprecated/disabled toggle. |
 | **Preview Icons** | Fetches high-res cask icons from the [CaskFlow](https://github.com/alielsokary/CaskFlow) CDN with automatic fallback to homepage `apple-touch-icon.png` / favicons, off-thread resizing, and disk caching in `~/.cache/icedbrew/icons/`. |
 | **Package Detail Drawer** | Install, Reinstall, Upgrade, Pin/Unpin, Uninstall with confirmation (plus `--zap` option for casks), clickable **Homepage**, **Brew Source (.rb)**, **Upstream Download**, and **Dependencies**. |
@@ -72,37 +86,14 @@ chmod +x icedbrew-*-x86_64.AppImage
 
 ---
 
-## Project Structure
-
-```text
-src/
-├── main.rs          # Application entry point and window configuration
-├── types.rs         # Core package, filter, job progress, and search scoring types
-├── config.rs        # Persistent user settings (~/.config/icedbrew/config.json)
-├── icons.rs         # CaskFlow CDN + homepage icon fetcher, resizer, and disk cache
-├── updater.rs       # GitHub Releases self-update checker & in-place AppImage replacer
-├── brew/            # AppImage-safe `brew` CLI runner, streaming jobs, and custom tap loader
-├── catalog/         # Upstream formulae.brew.sh catalog loader, cache, & Linux filters
-└── ui/              # Modular iced views (sidebar, dashboard, discover, library, activity, settings, components, theme)
-```
-
----
-
 ## Building from Source
 
-### Prerequisites
-
-- **Rust** (2021 edition) and **Cargo**
-- Linux display & font development libraries (`pkg-config`, `fontconfig`, `libxkbcommon`, `wayland`, `libx11`, `libxcursor`, `libxrandr`, `libxi`, `mesa`)
+Requires **Rust** (2021 edition), **Cargo**, and Linux display/font development libraries (`pkg-config`, `fontconfig`, `libxkbcommon`, `wayland`, `libx11`, `libxcursor`, `libxrandr`, `libxi`, `mesa`):
 
 ```bash
 cargo test
 cargo build --release
 ```
-
-## CI / AppImage Releases
-
-[`.github/workflows/appimage.yml`](.github/workflows/appimage.yml) builds release binaries on `ubuntu-22.04` (`x86_64`) and `ubuntu-22.04-arm` (`aarch64`) for broad `glibc` compatibility, packages both AppImages with `appimagetool`, and publishes them to [GitHub Releases](https://github.com/PrudviTeja99/icedbrew/releases).
 
 ---
 
