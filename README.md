@@ -24,7 +24,7 @@
 
 ## Why IcedBrew?
 
-- **No WebKitGTK / GTK / Qt Dependencies:** Pure Rust rendering (`wgpu` with automatic `tiny-skia` CPU fallback) eliminates `EGL_BAD_PARAMETER`, Wayland/NVIDIA WebView crashes, and `libglib` symbol mismatches across Linux distributions.
+- **Native & Lightweight:** Pure Rust rendering (`wgpu` with automatic `tiny-skia` CPU fallback) with no browser engine, GTK, or Qt dependencies—keeping the AppImage small, fast, and portable across Linux distributions.
 - **True Linux-Only Filtering:** Filters `formulae.brew.sh` down to formulae with Linux bottles (`x86_64_linux`, `arm64_linux`, `all`) and casks whose Linux variations are genuinely Linux-compatible (checking per-variation `depends_on`, `disabled`, and `deprecated` flags rather than macOS defaults).
 - **AppImage-Safe `brew` Execution:** Restores/clears `LD_LIBRARY_PATH` and pins `current_dir("/")` before spawning `brew`, preventing bundled AppImage libraries from interfering with host CLI tools.
 
