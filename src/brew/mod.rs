@@ -233,7 +233,7 @@ fn parse_installed_json(bytes: &[u8]) -> Result<Vec<Package>, String> {
         });
     }
 
-    packages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    packages.sort_by_key(|a| a.name.to_lowercase());
     Ok(packages)
 }
 
@@ -420,7 +420,7 @@ pub async fn fetch_custom_tap_packages(brew_path: PathBuf) -> Result<CustomTapRe
         }
     }
 
-    packages.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    packages.sort_by_key(|a| a.name.to_lowercase());
     Ok(CustomTapResult {
         packages,
         untrusted_taps,

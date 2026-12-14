@@ -106,8 +106,16 @@ pub struct Package {
 }
 
 impl Package {
-    pub fn is_installed(&self) -> bool {
-        self.installed_version.is_some()
+    pub fn is_custom_tap(&self) -> bool {
+        self.tap != "homebrew/core" && self.tap != "homebrew/cask"
+    }
+
+    pub fn install_target(&self) -> String {
+        if self.is_custom_tap() {
+            self.full_name.clone()
+        } else {
+            self.name.clone()
+        }
     }
 }
 

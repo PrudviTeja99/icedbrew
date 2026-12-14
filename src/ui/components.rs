@@ -105,11 +105,7 @@ impl BrewLinuxApp {
         } else if pkg.outdated {
             Some(self.view_upgrade_action(pkg, 11.0, pad))
         } else if !is_installed {
-            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
-                pkg.full_name.clone()
-            } else {
-                pkg.name.clone()
-            };
+            let install_target = pkg.install_target();
             Some(
                 button(text("Install").size(11))
                     .style(theme::secondary_button_style(dark))
@@ -172,7 +168,7 @@ impl BrewLinuxApp {
 
         let icon_box = self.view_package_icon(pkg, 34.0, 14.0);
 
-        let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
+        let is_custom_tap = pkg.is_custom_tap();
         let mut badges = row![
             container(text(pkg.kind.label()).size(11).color(kind_fg))
                 .padding([2, 7])
@@ -350,7 +346,7 @@ impl BrewLinuxApp {
 
         let icon_box = self.view_package_icon(pkg, 36.0, 15.0);
 
-        let is_custom_tap = pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask";
+        let is_custom_tap = pkg.is_custom_tap();
         let mut badges = row![
             container(text(pkg.kind.label()).size(10).color(kind_fg))
                 .padding([2, 6])
@@ -568,11 +564,7 @@ impl BrewLinuxApp {
                     }
                     actions = actions.push(btn);
                 }
-                let target_name = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
-                    pkg.full_name.clone()
-                } else {
-                    pkg.name.clone()
-                };
+                let target_name = pkg.install_target();
                 let reinstall_label = if busy == Some(PackageJobAction::Reinstalling) {
                     "Reinstalling..."
                 } else {
@@ -609,11 +601,7 @@ impl BrewLinuxApp {
                     .on_press(Message::TrustTap(pkg.tap.clone())),
             );
         } else {
-            let install_target = if pkg.tap != "homebrew/core" && pkg.tap != "homebrew/cask" {
-                pkg.full_name.clone()
-            } else {
-                pkg.name.clone()
-            };
+            let install_target = pkg.install_target();
             let install_label = if busy == Some(PackageJobAction::Installing) {
                 "Installing..."
             } else {
@@ -629,7 +617,7 @@ impl BrewLinuxApp {
             actions = actions.push(install_btn);
         }
 
-        let is_official_tap = pkg.tap == "homebrew/core" || pkg.tap == "homebrew/cask";
+        let is_official_tap = !pkg.is_custom_tap();
         let brew_web_url = match pkg.kind {
             PackageKind::Formula => format!("https://formulae.brew.sh/formula/{}", pkg.name),
             PackageKind::Cask => format!("https://formulae.brew.sh/cask/{}", pkg.name),
