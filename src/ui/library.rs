@@ -212,6 +212,7 @@ impl BrewLinuxApp {
                 list_col = list_col.push(
                     container(
                         row![
+                            self.view_package_icon(pkg, 34.0, 14.0),
                             column![
                                 text(&pkg.display_name).size(15).color(c.text_primary),
                                 text(format!(
@@ -226,6 +227,7 @@ impl BrewLinuxApp {
                             .width(Length::Fill),
                             self.view_upgrade_action(pkg, 12.0, [6, 14]),
                         ]
+                        .spacing(12)
                         .align_y(Alignment::Center),
                     )
                     .padding(14)
