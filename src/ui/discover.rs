@@ -15,15 +15,45 @@ impl BrewLinuxApp {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
 
+        let active_tap = self.tap_filter.as_deref();
         let (all_cnt, f_cnt, c_cnt) = if let Some(cat) = &self.catalog {
-            (
-                cat.linux_formula_count + cat.linux_cask_count,
-                cat.linux_formula_count,
-                cat.linux_cask_count,
-            )
+            let mut f = 0usize;
+            let mut c_count = 0usize;
+            for p in self
+                .custom_tap_packages
+                .iter()
+                .chain(cat.packages.iter())
+                .filter(|p| active_tap.is_none_or(|t| p.tap == t))
+            {
+                match p.kind {
+                    PackageKind::Formula => f += 1,
+                    PackageKind::Cask => c_count += 1,
+                }
+            }
+            (f + c_count, f, c_count)
         } else {
             (0, 0, 0)
         };
+
+        let mut unique_taps: Vec<String> = self
+            .taps
+            .iter()
+            .chain(self.custom_tap_packages.iter().map(|p| &p.tap))
+            .cloned()
+            .collect();
+        unique_taps.push("homebrew/cask".to_string());
+        unique_taps.push("homebrew/core".to_string());
+        unique_taps.sort();
+        unique_taps.dedup();
+        let mut tap_options = Vec::with_capacity(1 + unique_taps.len());
+        tap_options.push("All Taps".to_string());
+        tap_options.extend(unique_taps);
+        let selected_tap = self
+            .tap_filter
+            .as_ref()
+            .filter(|t| tap_options.contains(t))
+            .cloned()
+            .unwrap_or_else(|| "All Taps".to_string());
 
         let kind_tabs = row![
             button(text(format!("Graphical Apps ({c_cnt})")).size(12))
@@ -79,6 +109,16 @@ impl BrewLinuxApp {
                             .on_press(Message::SearchChanged(String::new())),
                     );
                 }
+                search_row = search_row.push(
+                    pick_list(
+                        tap_options,
+                        Some(selected_tap),
+                        Message::TapFilterChanged,
+                    )
+                    .style(theme::pick_list_style(dark))
+                    .menu_style(theme::menu_style(dark))
+                    .padding(10),
+                );
                 search_row.push(
                     pick_list(
                         [
@@ -133,18 +173,19 @@ impl BrewLinuxApp {
             .custom_tap_packages
             .iter()
             .chain(cat.packages.iter())
+            .filter(|p| active_tap.is_none_or(|t| p.tap == t))
             .filter(|p| self.kind_filter.matches(p.kind))
             .filter(|p| self.arch_filter.matches(&p.linux_arches))
             .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
             .filter_map(|p| search_score(p, q).map(|score| (score, p)))
             .collect();
 
-        if !q.is_empty() {
-            scored.sort_by(|(sa, a), (sb, b)| {
-                sa.cmp(sb)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
-        }
+        scored.sort_by(|(sa, a), (sb, b)| {
+            sa.cmp(sb)
+                .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.tap.cmp(&b.tap))
+        });
         let filtered: Vec<&Package> = scored.into_iter().map(|(_, p)| p).collect();
 
         let total_matches = filtered.len();
