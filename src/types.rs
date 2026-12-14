@@ -9,8 +9,15 @@ pub enum PackageKind {
 impl PackageKind {
     pub fn label(self) -> &'static str {
         match self {
-            PackageKind::Formula => "Formula",
-            PackageKind::Cask => "Cask",
+            PackageKind::Formula => "CLI Tool",
+            PackageKind::Cask => "GUI App",
+        }
+    }
+
+    pub fn detail_label(self) -> &'static str {
+        match self {
+            PackageKind::Formula => "CLI Tool (Formula)",
+            PackageKind::Cask => "GUI App (Cask)",
         }
     }
 
@@ -124,9 +131,9 @@ pub enum KindFilter {
 impl KindFilter {
     pub fn label(self) -> &'static str {
         match self {
+            KindFilter::Casks => "Graphical Apps",
+            KindFilter::Formulae => "Terminal Tools",
             KindFilter::All => "All",
-            KindFilter::Formulae => "Formulae",
-            KindFilter::Casks => "Casks",
         }
     }
 

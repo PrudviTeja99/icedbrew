@@ -26,21 +26,21 @@ impl BrewLinuxApp {
         };
 
         let kind_tabs = row![
-            button(text(format!("All ({all_cnt})")).size(12))
+            button(text(format!("Graphical Apps ({c_cnt})")).size(12))
                 .padding([6, 12])
-                .style(theme::pill_tab_style(dark, self.kind_filter == KindFilter::All))
-                .on_press(Message::KindFilterChanged(KindFilter::All)),
-            button(text(format!("Formulae ({f_cnt})")).size(12))
+                .style(theme::pill_tab_style(dark, self.kind_filter == KindFilter::Casks))
+                .on_press(Message::KindFilterChanged(KindFilter::Casks)),
+            button(text(format!("Terminal Tools ({f_cnt})")).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
                     self.kind_filter == KindFilter::Formulae
                 ))
                 .on_press(Message::KindFilterChanged(KindFilter::Formulae)),
-            button(text(format!("Casks ({c_cnt})")).size(12))
+            button(text(format!("All ({all_cnt})")).size(12))
                 .padding([6, 12])
-                .style(theme::pill_tab_style(dark, self.kind_filter == KindFilter::Casks))
-                .on_press(Message::KindFilterChanged(KindFilter::Casks)),
+                .style(theme::pill_tab_style(dark, self.kind_filter == KindFilter::All))
+                .on_press(Message::KindFilterChanged(KindFilter::All)),
         ]
         .spacing(6);
 
@@ -48,7 +48,7 @@ impl BrewLinuxApp {
             row![
                 column![
                     text("Discover Linux Packages").size(26).color(c.text_primary),
-                    text("Only formulae with Linux bottles and Linux-compatible casks are shown")
+                    text("Browse desktop apps (Casks) and terminal tools (Formulae) compatible with Linux")
                         .size(12)
                         .color(c.text_muted),
                 ]

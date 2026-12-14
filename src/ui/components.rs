@@ -694,7 +694,7 @@ impl BrewLinuxApp {
                     column![
                         text(pkg.display_name.clone()).size(20).color(c.text_primary),
                         row![
-                            container(text(pkg.kind.label()).size(11).color(kind_fg))
+                            container(text(pkg.kind.detail_label()).size(11).color(kind_fg))
                                 .padding([2, 7])
                                 .style(theme::badge_style(kind_bg)),
                             text(pkg.tap.clone()).size(12).color(c.text_muted),
