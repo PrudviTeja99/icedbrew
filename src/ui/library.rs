@@ -4,7 +4,7 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::types::{search_score, KindFilter, Package};
+use crate::types::{search_score, KindFilter, Package, PackageKind};
 
 use super::{theme, BrewLinuxApp, LibraryScope, Message, SEARCH_INPUT_ID};
 
@@ -14,31 +14,23 @@ impl BrewLinuxApp {
         let c = theme::colors(dark);
         let q = self.library_search_query.trim();
 
-        let all_count = self
+        let c_cnt = self
             .installed
             .iter()
-            .filter(|p| self.library_kind_filter.matches(p.kind))
+            .filter(|p| self.library_scope.matches(p) && p.kind == PackageKind::Cask)
             .count();
-        let req_count = self
+        let f_cnt = self
             .installed
             .iter()
-            .filter(|p| self.library_kind_filter.matches(p.kind) && p.installed_on_request)
+            .filter(|p| self.library_scope.matches(p) && p.kind == PackageKind::Formula)
             .count();
-        let dep_count = self
-            .installed
-            .iter()
-            .filter(|p| self.library_kind_filter.matches(p.kind) && p.installed_as_dependency)
-            .count();
+        let all_cnt = c_cnt + f_cnt;
 
         let mut scored: Vec<(u8, &Package)> = self
             .installed
             .iter()
             .filter(|p| self.library_kind_filter.matches(p.kind))
-            .filter(|p| match self.library_scope {
-                LibraryScope::All => true,
-                LibraryScope::Requested => p.installed_on_request,
-                LibraryScope::Dependencies => p.installed_as_dependency,
-            })
+            .filter(|p| self.library_scope.matches(p))
             .filter_map(|p| search_score(p, q).map(|score| (score, p)))
             .collect();
 
@@ -50,28 +42,28 @@ impl BrewLinuxApp {
         }
         let filtered: Vec<&Package> = scored.into_iter().map(|(_, p)| p).collect();
 
-        let scope_tabs = row![
-            button(text(format!("{} ({all_count})", LibraryScope::All.label())).size(12))
+        let kind_tabs = row![
+            button(text(format!("Graphical Apps ({c_cnt})")).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
-                    self.library_scope == LibraryScope::All
+                    self.library_kind_filter == KindFilter::Casks
                 ))
-                .on_press(Message::LibraryScopeChanged(LibraryScope::All)),
-            button(text(format!("{} ({req_count})", LibraryScope::Requested.label())).size(12))
+                .on_press(Message::LibraryKindFilterChanged(KindFilter::Casks)),
+            button(text(format!("Terminal Tools ({f_cnt})")).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
-                    self.library_scope == LibraryScope::Requested
+                    self.library_kind_filter == KindFilter::Formulae
                 ))
-                .on_press(Message::LibraryScopeChanged(LibraryScope::Requested)),
-            button(text(format!("{} ({dep_count})", LibraryScope::Dependencies.label())).size(12))
+                .on_press(Message::LibraryKindFilterChanged(KindFilter::Formulae)),
+            button(text(format!("All ({all_cnt})")).size(12))
                 .padding([6, 12])
                 .style(theme::pill_tab_style(
                     dark,
-                    self.library_scope == LibraryScope::Dependencies
+                    self.library_kind_filter == KindFilter::All
                 ))
-                .on_press(Message::LibraryScopeChanged(LibraryScope::Dependencies)),
+                .on_press(Message::LibraryKindFilterChanged(KindFilter::All)),
         ]
         .spacing(6);
 
@@ -112,9 +104,13 @@ impl BrewLinuxApp {
                 }
                 search_row.push(
                     pick_list(
-                        [KindFilter::Casks, KindFilter::Formulae, KindFilter::All],
-                        Some(self.library_kind_filter),
-                        Message::LibraryKindFilterChanged,
+                        [
+                            LibraryScope::All,
+                            LibraryScope::Requested,
+                            LibraryScope::Dependencies,
+                        ],
+                        Some(self.library_scope),
+                        Message::LibraryScopeChanged,
                     )
                     .style(theme::pick_list_style(dark))
                     .menu_style(theme::menu_style(dark))
@@ -122,7 +118,7 @@ impl BrewLinuxApp {
                 )
             },
             row![
-                scope_tabs,
+                kind_tabs,
                 horizontal_space(),
                 self.view_mode_toggle(),
             ]
