@@ -73,6 +73,7 @@ pub enum Message {
     SearchChanged(String),
     KindFilterChanged(KindFilter),
     ArchFilterChanged(LinuxArchFilter),
+    TapFilterChanged(String),
     LibrarySearchChanged(String),
     LibraryKindFilterChanged(KindFilter),
     LibraryScopeChanged(LibraryScope),
@@ -141,6 +142,7 @@ pub struct BrewLinuxApp {
     search_query: String,
     kind_filter: KindFilter,
     arch_filter: LinuxArchFilter,
+    tap_filter: Option<String>,
     library_search_query: String,
     library_kind_filter: KindFilter,
     library_scope: LibraryScope,
@@ -190,6 +192,7 @@ impl BrewLinuxApp {
             search_query: String::new(),
             kind_filter: KindFilter::Casks,
             arch_filter: cfg.parsed_arch_filter(),
+            tap_filter: None,
             library_search_query: String::new(),
             library_kind_filter: KindFilter::Casks,
             library_scope: LibraryScope::All,
@@ -400,6 +403,15 @@ impl BrewLinuxApp {
                 self.arch_filter = af;
                 self.discover_limit = PAGE_SIZE;
                 self.save_config();
+                self.prefetch_visible_discover_icons()
+            }
+            Message::TapFilterChanged(tap) => {
+                self.tap_filter = if tap == "All Taps" {
+                    None
+                } else {
+                    Some(tap)
+                };
+                self.discover_limit = PAGE_SIZE;
                 self.prefetch_visible_discover_icons()
             }
             Message::LibrarySearchChanged(q) => {

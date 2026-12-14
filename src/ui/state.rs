@@ -99,17 +99,18 @@ impl BrewLinuxApp {
             .custom_tap_packages
             .iter()
             .chain(cat.packages.iter())
+            .filter(|p| self.tap_filter.as_deref().is_none_or(|t| p.tap == t))
             .filter(|p| self.kind_filter.matches(p.kind))
             .filter(|p| self.arch_filter.matches(&p.linux_arches))
             .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
             .filter_map(|p| crate::types::search_score(p, q).map(|s| (s, p)))
             .collect();
-        if !q.is_empty() {
-            scored.sort_by(|(sa, a), (sb, b)| {
-                sa.cmp(sb)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
-        }
+        scored.sort_by(|(sa, a), (sb, b)| {
+            sa.cmp(sb)
+                .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.tap.cmp(&b.tap))
+        });
         let candidates: Vec<(String, PackageKind, Option<String>)> = scored
             .into_iter()
             .take(36)
