@@ -244,10 +244,9 @@ pub async fn fetch_and_cache_icon(
 fn parse_origin_and_host(url: &str) -> Option<(String, String)> {
     let rest = if let Some(s) = url.strip_prefix("https://") {
         ("https", s)
-    } else if let Some(s) = url.strip_prefix("http://") {
-        ("http", s)
     } else {
-        return None;
+        let s = url.strip_prefix("http://")?;
+        ("http", s)
     };
     let authority = rest.1.split('/').next()?.trim();
     if authority.is_empty() {
