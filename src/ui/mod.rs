@@ -46,6 +46,20 @@ impl LibraryScope {
             LibraryScope::Dependencies => "Dependencies",
         }
     }
+
+    pub(super) fn matches(self, pkg: &Package) -> bool {
+        match self {
+            LibraryScope::All => true,
+            LibraryScope::Requested => pkg.installed_on_request,
+            LibraryScope::Dependencies => pkg.installed_as_dependency,
+        }
+    }
+}
+
+impl std::fmt::Display for LibraryScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,7 +191,7 @@ impl BrewLinuxApp {
             kind_filter: KindFilter::Casks,
             arch_filter: cfg.parsed_arch_filter(),
             library_search_query: String::new(),
-            library_kind_filter: KindFilter::All,
+            library_kind_filter: KindFilter::Casks,
             library_scope: LibraryScope::All,
             view_mode: ViewMode::List,
             hide_deprecated: cfg.hide_deprecated,
