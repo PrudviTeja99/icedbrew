@@ -174,7 +174,7 @@ impl BrewLinuxApp {
             installed_loading: true,
             installed_error: None,
             search_query: String::new(),
-            kind_filter: KindFilter::All,
+            kind_filter: KindFilter::Casks,
             arch_filter: cfg.parsed_arch_filter(),
             library_search_query: String::new(),
             library_kind_filter: KindFilter::All,

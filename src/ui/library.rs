@@ -112,7 +112,7 @@ impl BrewLinuxApp {
                 }
                 search_row.push(
                     pick_list(
-                        [KindFilter::All, KindFilter::Formulae, KindFilter::Casks],
+                        [KindFilter::Casks, KindFilter::Formulae, KindFilter::All],
                         Some(self.library_kind_filter),
                         Message::LibraryKindFilterChanged,
                     )
@@ -184,7 +184,7 @@ impl BrewLinuxApp {
                 text(format!("Available Updates ({})", outdated.len()))
                     .size(26)
                     .color(c.text_primary),
-                text("Upgrade outdated formulae and casks")
+                text("Upgrade outdated terminal tools and graphical apps")
                     .size(12)
                     .color(c.text_muted),
             ]

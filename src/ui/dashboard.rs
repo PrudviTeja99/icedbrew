@@ -73,15 +73,15 @@ impl BrewLinuxApp {
 
         let stats_row = row![
             stat_card(
-                "Installed Formulae",
+                "Installed CLI Tools",
                 installed_formulae.to_string(),
-                "CLI packages".into(),
+                "Terminal programs".into(),
                 c.formula,
             ),
             stat_card(
-                "Installed Casks",
+                "Installed GUI Apps",
                 installed_casks.to_string(),
-                "Linux casks".into(),
+                "Graphical apps".into(),
                 c.cask,
             ),
             stat_card(
