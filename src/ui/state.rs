@@ -308,6 +308,9 @@ impl BrewLinuxApp {
         let job_id = self.next_job_id;
         self.next_job_id += 1;
 
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        self.job_cancels.insert(job_id, cancel_tx);
+
         let cmd_str = commands
             .iter()
             .map(|args| format!("brew {}", args.join(" ")))
@@ -316,21 +319,17 @@ impl BrewLinuxApp {
         let first_line = format!("$ brew {}", commands[0].join(" "));
         self.jobs.insert(
             0,
-            JobOutput {
-                id: job_id,
-                command: cmd_str.clone(),
-                lines: vec![first_line],
-                running: true,
-                exit_code: None,
-                started_at: Local::now().format("%H:%M:%S").to_string(),
-                progress: 0.08,
-                stage: "Starting...".to_string(),
-            },
+            JobOutput::new(
+                job_id,
+                cmd_str.clone(),
+                first_line,
+                Local::now().format("%H:%M:%S").to_string(),
+            ),
         );
         self.status_banner = Some(format!("Running: {cmd_str}"));
 
         Task::future(async move {
-            brew::run_brew_sequence(job_id, path, commands, tx).await;
+            brew::run_brew_sequence(job_id, path, commands, tx, cancel_rx).await;
         })
         .discard()
     }
@@ -341,6 +340,22 @@ impl BrewLinuxApp {
             map.insert((pkg.tap.clone(), pkg.name.clone(), pkg.kind), pkg);
         }
         map
+    }
+
+    pub(super) fn reverse_dependencies(&self, pkg: &Package) -> Vec<&Package> {
+        let mut parents: Vec<&Package> = self
+            .installed
+            .iter()
+            .filter(|cand| {
+                !(cand.tap == pkg.tap && cand.name == pkg.name && cand.kind == pkg.kind)
+                    && cand
+                        .dependencies
+                        .iter()
+                        .any(|d| d == &pkg.name || d == &pkg.full_name)
+            })
+            .collect();
+        parents.sort_by_key(|p| p.display_name.to_lowercase());
+        parents
     }
 
     pub(super) fn resolve_selected(&self) -> Option<Package> {

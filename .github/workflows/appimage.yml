@@ -19,7 +19,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -56,7 +56,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set version in Cargo.toml and Cargo.lock
         run: |
@@ -74,7 +74,7 @@ jobs:
           components: clippy
 
       - name: Cache Cargo dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/bin/
@@ -130,7 +130,7 @@ jobs:
             AppDir "icedbrew-${VERSION}-${ARCH}.AppImage"
 
       - name: Upload AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: icedbrew-${{ matrix.arch }}-AppImage
           path: icedbrew-${{ needs.prepare-version.outputs.version }}-${{ matrix.arch }}.AppImage
@@ -144,12 +144,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Download AppImage artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: icedbrew-*-AppImage
           merge-multiple: true
@@ -173,7 +173,7 @@ jobs:
           fi
 
       - name: Publish AppImages to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare-version.outputs.version }}
           name: ${{ needs.prepare-version.outputs.version }}

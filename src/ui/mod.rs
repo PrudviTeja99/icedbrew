@@ -30,6 +30,8 @@ use crate::updater::{self, UpdateInfo};
 const PAGE_SIZE: usize = 100;
 pub(super) const LOGO_SVG: &[u8] = include_bytes!("../../packaging/icedbrew.svg");
 pub(super) const SEARCH_INPUT_ID: &str = "icedbrew-search-input";
+pub(super) const BREW_INSTALL_CMD: &str =
+    "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryScope {
@@ -107,9 +109,12 @@ pub enum Message {
     RemoveTap(String),
     RefreshInstalled,
     RefreshCatalog,
+    CancelJob(u64),
     ClearCompletedJobs,
     CopyJobLog(u64),
     ClearCopiedJob(u64),
+    CopyInstallCommand,
+    ClearInstallCommandCopied,
     ToggleJobExpanded(u64, bool),
     OpenActivityJob(u64),
     CustomBrewPathChanged(String),
@@ -162,8 +167,10 @@ pub struct BrewLinuxApp {
     confirm_uninstall: Option<(String, PackageKind)>,
     uninstall_zap: bool,
     jobs: Vec<JobOutput>,
+    job_cancels: HashMap<u64, tokio::sync::watch::Sender<bool>>,
     next_job_id: u64,
     copied_job_id: Option<u64>,
+    install_cmd_copied: bool,
     job_expanded_overrides: HashMap<u64, bool>,
     stream_tx: Option<mpsc::UnboundedSender<StreamEvent>>,
     status_banner: Option<String>,
@@ -214,8 +221,10 @@ impl BrewLinuxApp {
             confirm_uninstall: None,
             uninstall_zap: false,
             jobs: Vec::new(),
+            job_cancels: HashMap::new(),
             next_job_id: 1,
             copied_job_id: None,
+            install_cmd_copied: false,
             job_expanded_overrides: HashMap::new(),
             stream_tx: None,
             status_banner: None,
@@ -298,24 +307,28 @@ impl BrewLinuxApp {
             Message::StreamTick(ev) => match ev {
                 StreamEvent::Line(job_id, line) => {
                     if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
-                        job.update_progress_from_line(&line);
-                        job.lines.push(line);
+                        job.push_line(line);
                     }
                     Task::none()
                 }
                 StreamEvent::Finished(job_id, code) => {
+                    self.job_cancels.remove(&job_id);
                     if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) {
                         job.running = false;
                         job.exit_code = Some(code);
                         job.progress = 1.0;
                         job.stage = if code == 0 {
                             "Completed".to_string()
+                        } else if code == 130 {
+                            "Cancelled".to_string()
                         } else {
                             format!("Failed (exit {code})")
                         };
                     }
                     self.status_banner = Some(if code == 0 {
                         format!("Job #{job_id} completed")
+                    } else if code == 130 {
+                        format!("Job #{job_id} cancelled")
                     } else {
                         format!("Job #{job_id} failed (exit {code})")
                     });
@@ -676,6 +689,16 @@ impl BrewLinuxApp {
                     Message::CatalogRefreshed,
                 )
             }
+            Message::CancelJob(job_id) => {
+                if let Some(cancel_tx) = self.job_cancels.remove(&job_id) {
+                    let _ = cancel_tx.send(true);
+                }
+                if let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id && j.running) {
+                    job.stage = "Cancelling...".to_string();
+                }
+                self.status_banner = Some(format!("Cancelling job #{job_id}..."));
+                Task::none()
+            }
             Message::ClearCompletedJobs => {
                 self.jobs.retain(|j| j.running);
                 self.job_expanded_overrides
@@ -691,7 +714,7 @@ impl BrewLinuxApp {
                 let Some(job) = self.jobs.iter().find(|j| j.id == job_id) else {
                     return Task::none();
                 };
-                let log_text = job.lines.join("\n");
+                let log_text = job.cached_log.clone();
                 self.copied_job_id = Some(job_id);
                 self.status_banner = Some(format!("Copied job #{job_id} output to clipboard"));
                 Task::batch([
@@ -708,6 +731,24 @@ impl BrewLinuxApp {
                 if self.copied_job_id == Some(job_id) {
                     self.copied_job_id = None;
                 }
+                Task::none()
+            }
+            Message::CopyInstallCommand => {
+                self.install_cmd_copied = true;
+                self.status_banner =
+                    Some("Copied Homebrew install command to clipboard".to_string());
+                Task::batch([
+                    iced::clipboard::write(BREW_INSTALL_CMD.to_string()),
+                    Task::perform(
+                        async {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        },
+                        |_| Message::ClearInstallCommandCopied,
+                    ),
+                ])
+            }
+            Message::ClearInstallCommandCopied => {
+                self.install_cmd_copied = false;
                 Task::none()
             }
             Message::ToggleJobExpanded(job_id, expanded) => {
@@ -763,7 +804,7 @@ impl BrewLinuxApp {
                         self.updating_app = true;
                         self.update_status = Some(format!("Downloading {}...", info.version));
                         return Task::perform(
-                            updater::download_and_replace_appimage(asset_url, target),
+                            updater::download_and_replace_appimage(asset_url, target, info.sha256),
                             Message::AppUpdateApplied,
                         );
                     }
@@ -1054,6 +1095,8 @@ mod tests {
             id: 1,
             command: command.to_string(),
             lines: Vec::new(),
+            truncated_lines: 0,
+            cached_log: String::new(),
             running,
             exit_code: None,
             started_at: "00:00:00".to_string(),
@@ -1205,8 +1248,10 @@ mod tests {
             confirm_uninstall: None,
             uninstall_zap: false,
             jobs: Vec::new(),
+            job_cancels: HashMap::new(),
             next_job_id: 1,
             copied_job_id: None,
+            install_cmd_copied: false,
             job_expanded_overrides: HashMap::new(),
             stream_tx: Some(tx),
             status_banner: None,
@@ -1602,6 +1647,7 @@ mod tests {
             version: "9.9.9".into(),
             release_url: "https://github.com/PrudviTeja99/icedbrew/releases/tag/9.9.9".into(),
             asset_url: Some("https://example.com/app.AppImage".into()),
+            sha256: None,
         };
 
         let _ = app.update(Message::UpdateCheckResult(Ok(Some(info))));
@@ -1786,5 +1832,51 @@ mod tests {
         assert!(app
             .icon_cache
             .contains_key(&("git".into(), PackageKind::Formula)));
+    }
+
+    #[test]
+    fn cancel_job_signals_watch_and_handles_exit_130() {
+        let mut app = make_test_app();
+        let _ = app.update(Message::RunDoctor);
+        let id = app.jobs[0].id;
+        assert!(app.job_cancels.contains_key(&id));
+
+        let _ = app.update(Message::CancelJob(id));
+        assert!(!app.job_cancels.contains_key(&id));
+        assert_eq!(app.jobs[0].stage, "Cancelling...");
+        assert!(app.status_banner.as_deref().unwrap().contains("Cancelling"));
+
+        let _ = app.update(Message::StreamTick(StreamEvent::Finished(id, 130)));
+        assert!(!app.jobs[0].running);
+        assert_eq!(app.jobs[0].exit_code, Some(130));
+        assert_eq!(app.jobs[0].stage, "Cancelled");
+        assert!(app.status_banner.as_deref().unwrap().contains("cancelled"));
+    }
+
+    #[test]
+    fn copy_install_command_toggles_copied_flag() {
+        let mut app = make_test_app();
+        assert!(!app.install_cmd_copied);
+        let _ = app.update(Message::CopyInstallCommand);
+        assert!(app.install_cmd_copied);
+        let _ = app.update(Message::ClearInstallCommandCopied);
+        assert!(!app.install_cmd_copied);
+    }
+
+    #[test]
+    fn reverse_dependencies_finds_and_sorts_installed_dependents() {
+        let mut app = make_test_app();
+        let lib = mk_pkg("openssl@3", "openssl@3", PackageKind::Formula, "homebrew/core");
+
+        let mut zeta = mk_pkg("zeta", "zeta", PackageKind::Formula, "homebrew/core");
+        zeta.dependencies = vec!["openssl@3".into()];
+        let mut alpha = mk_pkg("alpha", "alpha", PackageKind::Formula, "homebrew/core");
+        alpha.dependencies = vec!["openssl@3".into()];
+        let unrelated = mk_pkg("jq", "jq", PackageKind::Formula, "homebrew/core");
+
+        app.installed = vec![lib.clone(), zeta, alpha, unrelated];
+        let rev = app.reverse_dependencies(&lib);
+        let names: Vec<&str> = rev.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "zeta"]);
     }
 }

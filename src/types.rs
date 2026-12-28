@@ -154,11 +154,15 @@ impl KindFilter {
     }
 }
 
+pub const MAX_JOB_LINES: usize = 2000;
+
 #[derive(Debug, Clone)]
 pub struct JobOutput {
     pub id: u64,
     pub command: String,
     pub lines: Vec<String>,
+    pub truncated_lines: usize,
+    pub cached_log: String,
     pub running: bool,
     pub exit_code: Option<i32>,
     pub started_at: String,
@@ -167,6 +171,37 @@ pub struct JobOutput {
 }
 
 impl JobOutput {
+    pub fn new(id: u64, command: String, first_line: String, started_at: String) -> Self {
+        Self {
+            id,
+            command,
+            cached_log: first_line.clone(),
+            lines: vec![first_line],
+            truncated_lines: 0,
+            running: true,
+            exit_code: None,
+            started_at,
+            progress: 0.08,
+            stage: "Starting...".to_string(),
+        }
+    }
+
+    pub fn push_line(&mut self, line: String) {
+        self.update_progress_from_line(&line);
+        if !self.cached_log.is_empty() || !self.lines.is_empty() {
+            self.cached_log.push('\n');
+        }
+        self.cached_log.push_str(&line);
+        self.lines.push(line);
+
+        if self.lines.len() > MAX_JOB_LINES {
+            let overflow = self.lines.len() - MAX_JOB_LINES;
+            self.lines.drain(..overflow);
+            self.truncated_lines += overflow;
+            self.cached_log = self.lines.join("\n");
+        }
+    }
+
     pub fn update_progress_from_line(&mut self, line: &str) {
         let lower = line.to_lowercase();
         let trimmed = line.trim();
@@ -389,6 +424,8 @@ mod tests {
             id: 1,
             command: "brew install --formula ripgrep".to_string(),
             lines: Vec::new(),
+            truncated_lines: 0,
+            cached_log: String::new(),
             running: true,
             exit_code: None,
             started_at: "12:00:00".to_string(),
@@ -434,6 +471,8 @@ mod tests {
             id: 2,
             command: "brew install --cask app".to_string(),
             lines: Vec::new(),
+            truncated_lines: 0,
+            cached_log: String::new(),
             running: true,
             exit_code: None,
             started_at: "12:00:00".to_string(),
@@ -447,6 +486,22 @@ mod tests {
         cask_job.update_progress_from_line("app was successfully installed!");
         assert!((cask_job.progress - 1.0).abs() < 1e-6);
         assert_eq!(cask_job.stage, "Installed");
+    }
+
+    #[test]
+    fn job_output_caps_lines_and_maintains_cached_log() {
+        let mut job = JobOutput::new(1, "brew upgrade".into(), "$ brew upgrade".into(), "00:00:00".into());
+        for i in 0..(MAX_JOB_LINES + 5) {
+            job.push_line(format!("line {i}"));
+        }
+        assert_eq!(job.lines.len(), MAX_JOB_LINES);
+        assert_eq!(job.truncated_lines, 6);
+        assert_eq!(job.lines.first().map(String::as_str), Some("line 5"));
+        assert_eq!(
+            job.lines.last().map(String::as_str),
+            Some(format!("line {}", MAX_JOB_LINES + 4).as_str())
+        );
+        assert_eq!(job.cached_log, job.lines.join("\n"));
     }
 
     #[test]

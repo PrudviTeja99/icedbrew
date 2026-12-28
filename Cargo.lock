@@ -1857,6 +1857,7 @@ dependencies = [
  "iced",
  "image 0.25.10",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror 2.0.27",

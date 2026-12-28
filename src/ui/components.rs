@@ -684,6 +684,52 @@ impl BrewLinuxApp {
 
         let detail_icon = self.view_package_icon(&pkg, 42.0, 18.0);
 
+        let is_dep = installed
+            .map(|p| p.installed_as_dependency)
+            .unwrap_or(false);
+        let mut status_badges = row![
+            container(text(pkg.kind.detail_label()).size(11).color(kind_fg))
+                .padding([2, 7])
+                .style(theme::badge_style(kind_bg)),
+            text(pkg.tap.clone()).size(12).color(c.text_muted),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if pkg.disabled {
+            status_badges = status_badges.push(
+                container(text("Disabled").size(10).color(c.danger))
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.danger_soft)),
+            );
+        } else if pkg.deprecated {
+            status_badges = status_badges.push(
+                container(text("Deprecated").size(10).color(c.warning))
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.warning_soft)),
+            );
+        }
+        if is_outdated {
+            status_badges = status_badges.push(
+                container(text("Outdated").size(10).color(c.warning))
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.warning_soft)),
+            );
+        }
+        if is_pinned {
+            status_badges = status_badges.push(
+                container(text("Pinned").size(10).color(c.text_muted))
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        }
+        if is_dep {
+            status_badges = status_badges.push(
+                container(text("Dependency").size(10).color(c.text_muted))
+                    .padding([2, 6])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        }
+
         let mut col = Column::new()
             .spacing(12)
             .push(
@@ -691,14 +737,7 @@ impl BrewLinuxApp {
                     detail_icon,
                     column![
                         text(pkg.display_name.clone()).size(20).color(c.text_primary),
-                        row![
-                            container(text(pkg.kind.detail_label()).size(11).color(kind_fg))
-                                .padding([2, 7])
-                                .style(theme::badge_style(kind_bg)),
-                            text(pkg.tap.clone()).size(12).color(c.text_muted),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
+                        status_badges,
                     ]
                     .spacing(4)
                     .width(Length::Fill),
@@ -715,6 +754,27 @@ impl BrewLinuxApp {
                 .align_y(Alignment::Start),
             )
             .push(actions);
+        if pkg.disabled || pkg.deprecated {
+            let (msg, fg, bg) = if pkg.disabled {
+                (
+                    "This package is marked disabled by Homebrew and may fail to install.",
+                    c.danger,
+                    c.danger_soft,
+                )
+            } else {
+                (
+                    "This package is deprecated upstream and may be removed in the future.",
+                    c.warning,
+                    c.warning_soft,
+                )
+            };
+            col = col.push(
+                container(text(msg).size(12).color(fg))
+                    .padding(10)
+                    .width(Length::Fill)
+                    .style(theme::badge_style(bg)),
+            );
+        }
         if let Some(confirm_card) = uninstall_confirm_card {
             col = col.push(confirm_card);
         }
@@ -815,6 +875,29 @@ impl BrewLinuxApp {
                 );
             }
             col = col.push(dep_col);
+        }
+
+        let required_by = self.reverse_dependencies(&pkg);
+        if !required_by.is_empty() {
+            let mut rev_col = Column::new().spacing(6);
+            rev_col = rev_col.push(
+                text(format!("Required By ({})", required_by.len()))
+                    .size(13)
+                    .color(c.text_primary),
+            );
+            for parent in required_by {
+                rev_col = rev_col.push(
+                    button(text(parent.display_name.clone()).size(12))
+                        .style(theme::secondary_button_style(dark))
+                        .padding([4, 10])
+                        .width(Length::Fill)
+                        .on_press(Message::SelectPackage(
+                            parent.full_name.clone(),
+                            parent.kind,
+                        )),
+                );
+            }
+            col = col.push(rev_col);
         }
 
         if !pkg.conflicts_with.is_empty() {

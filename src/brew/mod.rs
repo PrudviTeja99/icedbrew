@@ -685,9 +685,15 @@ pub async fn run_brew_sequence(
     brew_path: PathBuf,
     commands: Vec<Vec<String>>,
     tx: mpsc::UnboundedSender<StreamEvent>,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut last_code = 0;
     for (idx, args) in commands.into_iter().enumerate() {
+        if *cancel_rx.borrow() {
+            let _ = tx.send(StreamEvent::Line(job_id, "Job cancelled by user.".to_string()));
+            let _ = tx.send(StreamEvent::Finished(job_id, 130));
+            return;
+        }
         if idx > 0 {
             let _ = tx.send(StreamEvent::Line(
                 job_id,
@@ -699,6 +705,8 @@ pub async fn run_brew_sequence(
         cmd.args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -709,6 +717,7 @@ pub async fn run_brew_sequence(
             }
         };
 
+        let child_pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -732,11 +741,36 @@ pub async fn run_brew_sequence(
             }
         });
 
-        let status = child.wait().await;
-        let _ = out_handle.await;
-        let _ = err_handle.await;
+        let cancelled = loop {
+            if *cancel_rx.borrow() {
+                #[cfg(unix)]
+                if let Some(pid) = child_pid {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-TERM", &format!("-{pid}")])
+                        .status();
+                }
+                let _ = child.start_kill();
+                let _ = child.wait().await;
+                out_handle.abort();
+                err_handle.abort();
+                break true;
+            }
+            match tokio::time::timeout(std::time::Duration::from_millis(50), child.wait()).await {
+                Ok(status) => {
+                    let _ = out_handle.await;
+                    let _ = err_handle.await;
+                    last_code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+                    break false;
+                }
+                Err(_) => continue,
+            }
+        };
 
-        last_code = status.ok().and_then(|s| s.code()).unwrap_or(-1);
+        if cancelled {
+            let _ = tx.send(StreamEvent::Line(job_id, "Job cancelled by user.".to_string()));
+            let _ = tx.send(StreamEvent::Finished(job_id, 130));
+            return;
+        }
         if last_code != 0 {
             let _ = tx.send(StreamEvent::Finished(job_id, last_code));
             return;
@@ -1313,17 +1347,23 @@ elif [ "$1" = "second" ]; then
 elif [ "$1" = "fail" ]; then
   echo "failing"
   exit 7
+elif [ "$1" = "slow" ]; then
+  echo "started"
+  sleep 30
+  echo "should-not-reach"
 fi
 "#,
             );
 
             // Multi-command success
             let (tx, mut rx) = mpsc::unbounded_channel();
+            let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
             run_brew_sequence(
                 1,
                 brew.clone(),
                 vec![vec!["first".into()], vec!["second".into()]],
                 tx,
+                cancel_rx,
             )
             .await;
             let mut events = Vec::new();
@@ -1338,11 +1378,13 @@ fi
 
             // Failure stops sequence before second command
             let (tx, mut rx) = mpsc::unbounded_channel();
+            let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
             run_brew_sequence(
                 2,
-                brew,
+                brew.clone(),
                 vec![vec!["fail".into()], vec!["second".into()]],
                 tx,
+                cancel_rx,
             )
             .await;
             let mut events = Vec::new();
@@ -1354,11 +1396,13 @@ fi
 
             // Missing binary reports spawn error and exit -1
             let (tx, mut rx) = mpsc::unbounded_channel();
+            let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
             run_brew_sequence(
                 3,
                 dir.0.join("does-not-exist"),
                 vec![vec!["update".into()]],
                 tx,
+                cancel_rx,
             )
             .await;
             let mut events = Vec::new();
@@ -1367,6 +1411,27 @@ fi
             }
             assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(3, l) if l.contains("ERROR spawning brew"))));
             assert!(matches!(events.last(), Some(StreamEvent::Finished(3, -1))));
+
+            // Cancellation stops running child promptly with exit code 130
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            let task = tokio::spawn(run_brew_sequence(
+                4,
+                brew,
+                vec![vec!["slow".into()], vec!["second".into()]],
+                tx,
+                cancel_rx,
+            ));
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            let _ = cancel_tx.send(true);
+            task.await.expect("cancel task should join");
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(4, l) if l.contains("cancelled"))));
+            assert!(!events.iter().any(|e| matches!(e, StreamEvent::Line(4, l) if l == "out2")));
+            assert!(matches!(events.last(), Some(StreamEvent::Finished(4, 130))));
         });
     }
 }

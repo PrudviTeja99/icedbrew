@@ -12,6 +12,7 @@ pub struct UpdateInfo {
     pub version: String,
     pub release_url: String,
     pub asset_url: Option<String>,
+    pub sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,6 +27,39 @@ struct GitHubRelease {
 struct GitHubAsset {
     name: String,
     browser_download_url: String,
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+pub fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
+    let raw = digest?.trim();
+    let hex = raw
+        .strip_prefix("sha256:")
+        .or_else(|| raw.strip_prefix("SHA256:"))
+        .unwrap_or(raw);
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest.as_ref() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+pub fn is_safe_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
 }
 
 pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
@@ -104,23 +138,27 @@ async fn check_for_update_from(url: &str) -> Result<Option<UpdateInfo>, String> 
         "x86_64"
     };
 
-    let asset_url = release
+    let selected_asset = release
         .assets
         .iter()
         .find(|a| a.name.ends_with(".AppImage") && a.name.contains(arch_tag))
-        .or_else(|| release.assets.iter().find(|a| a.name.ends_with(".AppImage")))
-        .map(|a| a.browser_download_url.clone());
+        .or_else(|| release.assets.iter().find(|a| a.name.ends_with(".AppImage")));
+
+    let asset_url = selected_asset.map(|a| a.browser_download_url.clone());
+    let sha256 = selected_asset.and_then(|a| parse_sha256_digest(a.digest.as_deref()));
 
     Ok(Some(UpdateInfo {
         version: release.tag_name,
         release_url: release.html_url,
         asset_url,
+        sha256,
     }))
 }
 
 pub async fn download_and_replace_appimage(
     asset_url: String,
     target_path: PathBuf,
+    expected_sha256: Option<String>,
 ) -> Result<(), String> {
     let parent = target_path
         .parent()
@@ -174,6 +212,15 @@ pub async fn download_and_replace_appimage(
         return Err("Downloaded file is not a valid AppImage/ELF executable".to_string());
     }
 
+    if let Some(expected) = expected_sha256.as_deref() {
+        let actual = sha256_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!(
+                "SHA-256 verification failed: expected {expected}, got {actual}"
+            ));
+        }
+    }
+
     if let Err(e) = std::fs::write(&tmp_path, &bytes) {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(format!("Write temp file failed: {e}"));
@@ -205,8 +252,11 @@ pub fn restart_appimage(target_path: &PathBuf) -> Result<(), String> {
 }
 
 pub fn open_url(url: &str) {
+    if !is_safe_http_url(url) {
+        return;
+    }
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(url);
+    cmd.arg(url.trim());
     if std::env::var_os("APPIMAGE").is_some() {
         if let Some(orig) = std::env::var_os("APPIMAGE_ORIG_LD_LIBRARY_PATH") {
             if orig.is_empty() {
@@ -264,9 +314,34 @@ mod tests {
             .block_on(download_and_replace_appimage(
                 "https://example.invalid/app.AppImage".to_string(),
                 PathBuf::from(""),
+                None,
             ))
             .expect_err("empty target path has no parent directory");
         assert!(err.contains("Invalid AppImage path"));
+    }
+
+    #[test]
+    fn url_safety_and_sha256_digest_parsing() {
+        assert!(is_safe_http_url("https://brew.sh"));
+        assert!(is_safe_http_url("http://example.com/path"));
+        assert!(is_safe_http_url("  HTTPS://EXAMPLE.COM/  "));
+        assert!(!is_safe_http_url("file:///etc/passwd"));
+        assert!(!is_safe_http_url("javascript:alert(1)"));
+        assert!(!is_safe_http_url("https://example.com/\nfoo"));
+        assert!(!is_safe_http_url(""));
+
+        let valid_hex = "a".repeat(64);
+        assert_eq!(
+            parse_sha256_digest(Some(&format!("sha256:{}", valid_hex.to_uppercase()))),
+            Some(valid_hex.clone())
+        );
+        assert_eq!(
+            parse_sha256_digest(Some(&valid_hex)),
+            Some(valid_hex)
+        );
+        assert_eq!(parse_sha256_digest(Some("sha256:tooshort")), None);
+        assert_eq!(parse_sha256_digest(Some(&"z".repeat(64))), None);
+        assert_eq!(parse_sha256_digest(None), None);
     }
 
     fn spawn_single_response(status: &str, content_type: &str, body: Vec<u8>) -> String {
@@ -300,6 +375,7 @@ mod tests {
         } else {
             "x86_64"
         };
+        let digest_hex = "b".repeat(64);
 
         let newer_json = format!(
             r#"{{
@@ -307,7 +383,7 @@ mod tests {
                 "html_url": "https://example.com/releases/99.0.0",
                 "assets": [
                     {{ "name": "icedbrew-99.0.0-other.AppImage", "browser_download_url": "https://example.com/other.AppImage" }},
-                    {{ "name": "icedbrew-99.0.0-{arch}.AppImage", "browser_download_url": "https://example.com/{arch}.AppImage" }}
+                    {{ "name": "icedbrew-99.0.0-{arch}.AppImage", "browser_download_url": "https://example.com/{arch}.AppImage", "digest": "sha256:{digest_hex}" }}
                 ]
             }}"#
         );
@@ -321,6 +397,7 @@ mod tests {
             info.asset_url.as_deref(),
             Some(format!("https://example.com/{arch}.AppImage").as_str())
         );
+        assert_eq!(info.sha256.as_deref(), Some(digest_hex.as_str()));
 
         let same_json = format!(
             r#"{{ "tag_name": "{CURRENT_VERSION}", "html_url": "https://example.com", "assets": [] }}"#
@@ -336,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn download_and_replace_validates_elf_and_replaces_atomically() {
+    fn download_and_replace_validates_elf_sha256_and_replaces_atomically() {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let dir = std::env::temp_dir().join(format!("icedbrew_upd_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -347,7 +424,7 @@ mod tests {
         // Non-ELF payload must be rejected without modifying target
         let bad_url = spawn_single_response("200 OK", "application/octet-stream", b"<html>err</html>".to_vec());
         let err = rt
-            .block_on(download_and_replace_appimage(bad_url, target.clone()))
+            .block_on(download_and_replace_appimage(bad_url, target.clone(), None))
             .expect_err("non-ELF should fail");
         assert!(err.contains("ELF"));
         assert_eq!(std::fs::read(&target).unwrap(), b"original-binary");
@@ -355,15 +432,32 @@ mod tests {
         // HTTP 500 must fail without modifying target
         let err_url = spawn_single_response("500 Internal Server Error", "text/plain", b"fail".to_vec());
         assert!(rt
-            .block_on(download_and_replace_appimage(err_url, target.clone()))
+            .block_on(download_and_replace_appimage(err_url, target.clone(), None))
             .is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"original-binary");
 
-        // Valid ELF replaces target and sets executable permissions
+        // SHA-256 mismatch must fail without modifying target
         let elf_bytes = b"\x7fELF-fake-appimage-payload".to_vec();
+        let mismatch_url = spawn_single_response("200 OK", "application/octet-stream", elf_bytes.clone());
+        let err = rt
+            .block_on(download_and_replace_appimage(
+                mismatch_url,
+                target.clone(),
+                Some("0".repeat(64)),
+            ))
+            .expect_err("wrong sha256 should fail");
+        assert!(err.contains("SHA-256"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-binary");
+
+        // Valid ELF + matching SHA-256 replaces target and sets executable permissions
+        let good_sha = sha256_hex(&elf_bytes);
         let ok_url = spawn_single_response("200 OK", "application/octet-stream", elf_bytes.clone());
-        rt.block_on(download_and_replace_appimage(ok_url, target.clone()))
-            .expect("valid ELF download should succeed");
+        rt.block_on(download_and_replace_appimage(
+            ok_url,
+            target.clone(),
+            Some(good_sha),
+        ))
+        .expect("valid ELF download should succeed");
         assert_eq!(std::fs::read(&target).unwrap(), elf_bytes);
         let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755);

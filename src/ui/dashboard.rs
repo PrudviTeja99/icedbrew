@@ -325,7 +325,7 @@ impl BrewLinuxApp {
                             .size(13)
                             .color(c.text_muted),
                         container(
-                            text("/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"")
+                            text(super::BREW_INSTALL_CMD)
                                 .size(12)
                                 .font(Font::MONOSPACE)
                                 .color(Color::from_rgba(226.0 / 255.0, 232.0 / 255.0, 240.0 / 255.0, 1.0))
@@ -333,10 +333,29 @@ impl BrewLinuxApp {
                         .padding(10)
                         .width(Length::Fill)
                         .style(theme::terminal_style(dark)),
-                        button(text("Open brew.sh").size(12))
-                            .style(theme::accent_button_style(dark))
+                        row![
+                            button(text("Open brew.sh").size(12))
+                                .style(theme::accent_button_style(dark))
+                                .padding([7, 14])
+                                .on_press(Message::OpenUrl("https://brew.sh".to_string())),
+                            button(
+                                text(if self.install_cmd_copied {
+                                    "Copied!"
+                                } else {
+                                    "Copy Command"
+                                })
+                                .size(12)
+                                .color(if self.install_cmd_copied {
+                                    c.success
+                                } else {
+                                    c.text_primary
+                                })
+                            )
+                            .style(theme::secondary_button_style(dark))
                             .padding([7, 14])
-                            .on_press(Message::OpenUrl("https://brew.sh".to_string())),
+                            .on_press(Message::CopyInstallCommand),
+                        ]
+                        .spacing(8),
                     ]
                     .spacing(10),
                 )

@@ -98,36 +98,55 @@ impl BrewLinuxApp {
                 .padding([4, 10])
                 .on_press(Message::ToggleJobExpanded(job.id, !expanded));
 
-                let mut card_col = column![
-                    row![
-                        container(
-                            text(format!("#{}", job.id))
-                                .size(11)
-                                .font(Font::MONOSPACE)
-                                .color(c.text_muted)
-                        )
-                        .padding([2, 7])
-                        .style(theme::badge_style(c.bg_card_hover)),
-                        text(&job.command)
-                            .size(13)
+                let mut header_row = row![
+                    container(
+                        text(format!("#{}", job.id))
+                            .size(11)
                             .font(Font::MONOSPACE)
-                            .color(c.text_primary),
-                        horizontal_space(),
-                        text(format!(
+                            .color(c.text_muted)
+                    )
+                    .padding([2, 7])
+                    .style(theme::badge_style(c.bg_card_hover)),
+                    text(&job.command)
+                        .size(13)
+                        .font(Font::MONOSPACE)
+                        .color(c.text_primary),
+                    horizontal_space(),
+                    text(if job.truncated_lines > 0 {
+                        format!(
+                            "{line_count} line{} ({} earlier truncated)",
+                            if line_count == 1 { "" } else { "s" },
+                            job.truncated_lines
+                        )
+                    } else {
+                        format!(
                             "{line_count} line{}",
                             if line_count == 1 { "" } else { "s" }
-                        ))
-                        .size(11)
-                        .color(c.text_muted),
-                        text(&job.started_at).size(11).color(c.text_muted),
-                        container(text(status_str).size(11).color(s_fg))
-                            .padding([2, 8])
-                            .style(theme::badge_style(s_bg)),
-                        copy_btn,
-                        toggle_btn,
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
+                        )
+                    })
+                    .size(11)
+                    .color(c.text_muted),
+                    text(&job.started_at).size(11).color(c.text_muted),
+                    container(text(status_str).size(11).color(s_fg))
+                        .padding([2, 8])
+                        .style(theme::badge_style(s_bg)),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                if job.running {
+                    header_row = header_row.push(
+                        button(text("Cancel").size(11))
+                            .style(button::danger)
+                            .padding([4, 10])
+                            .on_press(Message::CancelJob(job.id)),
+                    );
+                }
+
+                header_row = header_row.push(copy_btn).push(toggle_btn);
+
+                let mut card_col = column![
+                    header_row,
                     row![
                         container(self.view_progress_bar(job.progress, 6.0))
                             .width(Length::Fill),
@@ -139,11 +158,10 @@ impl BrewLinuxApp {
                 .spacing(10);
 
                 if expanded {
-                    let log_text = job.lines.join("\n");
                     card_col = card_col.push(
                         container(
                             scrollable(
-                                text(log_text)
+                                text(&job.cached_log)
                                     .size(12)
                                     .font(Font::MONOSPACE)
                                     .color(theme::rgb8(226, 232, 240))

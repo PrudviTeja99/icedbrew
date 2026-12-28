@@ -16,6 +16,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ring = "0.17"
 
 [profile.release]
 opt-level = 3
