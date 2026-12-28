@@ -301,4 +301,174 @@ mod tests {
         assert!(search_score(&corretto, "aws amazon").is_some());
         assert!(search_score(&corretto, "aws nonexistent").is_none());
     }
+
+    #[test]
+    fn package_kind_labels_and_brew_flags() {
+        assert_eq!(PackageKind::Formula.label(), "CLI Tool");
+        assert_eq!(PackageKind::Cask.label(), "GUI App");
+        assert_eq!(PackageKind::Formula.detail_label(), "CLI Tool (Formula)");
+        assert_eq!(PackageKind::Cask.detail_label(), "GUI App (Cask)");
+        assert_eq!(PackageKind::Formula.brew_flag(), "--formula");
+        assert_eq!(PackageKind::Cask.brew_flag(), "--cask");
+    }
+
+    #[test]
+    fn linux_arch_filter_matches_expected_architectures() {
+        let empty: Vec<String> = vec![];
+        let x86 = vec!["x86_64_linux".to_string()];
+        let arm = vec!["arm64_linux".to_string()];
+        let all = vec!["all".to_string()];
+        let other = vec!["arm64_sonoma".to_string()];
+
+        assert!(!LinuxArchFilter::AllLinux.matches(&empty));
+        assert!(LinuxArchFilter::AllLinux.matches(&x86));
+        assert!(LinuxArchFilter::AllLinux.matches(&arm));
+        assert!(LinuxArchFilter::AllLinux.matches(&all));
+
+        assert!(LinuxArchFilter::X86_64.matches(&x86));
+        assert!(LinuxArchFilter::X86_64.matches(&all));
+        assert!(!LinuxArchFilter::X86_64.matches(&arm));
+        assert!(!LinuxArchFilter::X86_64.matches(&other));
+
+        assert!(LinuxArchFilter::Arm64.matches(&arm));
+        assert!(LinuxArchFilter::Arm64.matches(&all));
+        assert!(!LinuxArchFilter::Arm64.matches(&x86));
+        assert!(!LinuxArchFilter::Arm64.matches(&other));
+
+        if cfg!(target_arch = "aarch64") {
+            assert!(LinuxArchFilter::Auto.matches(&arm));
+            assert!(!LinuxArchFilter::Auto.matches(&x86));
+        } else {
+            assert!(LinuxArchFilter::Auto.matches(&x86));
+            assert!(!LinuxArchFilter::Auto.matches(&arm));
+        }
+        assert!(LinuxArchFilter::Auto.matches(&all));
+        assert!(!LinuxArchFilter::Auto.matches(&empty));
+
+        assert_eq!(LinuxArchFilter::Auto.label(), "Auto (Host Arch)");
+        assert_eq!(LinuxArchFilter::X86_64.label(), "x86_64_linux");
+        assert_eq!(LinuxArchFilter::Arm64.label(), "arm64_linux");
+        assert_eq!(LinuxArchFilter::AllLinux.label(), "All Linux");
+    }
+
+    #[test]
+    fn package_custom_tap_and_install_target() {
+        let mut core = mk_pkg("ripgrep", "ripgrep", "Fast search");
+        assert!(!core.is_custom_tap());
+        assert_eq!(core.install_target(), "ripgrep");
+
+        core.tap = "homebrew/cask".to_string();
+        core.full_name = "firefox".to_string();
+        assert!(!core.is_custom_tap());
+        assert_eq!(core.install_target(), "ripgrep");
+
+        let mut custom = mk_pkg("icedbrew", "IcedBrew", "Homebrew GUI");
+        custom.tap = "prudviteja99/tools".to_string();
+        custom.full_name = "prudviteja99/tools/icedbrew".to_string();
+        assert!(custom.is_custom_tap());
+        assert_eq!(custom.install_target(), "prudviteja99/tools/icedbrew");
+    }
+
+    #[test]
+    fn kind_filter_labels_and_matching() {
+        assert_eq!(KindFilter::Casks.label(), "Graphical Apps");
+        assert_eq!(KindFilter::Formulae.label(), "Terminal Tools");
+        assert_eq!(KindFilter::All.label(), "All");
+
+        assert!(KindFilter::All.matches(PackageKind::Formula));
+        assert!(KindFilter::All.matches(PackageKind::Cask));
+        assert!(KindFilter::Formulae.matches(PackageKind::Formula));
+        assert!(!KindFilter::Formulae.matches(PackageKind::Cask));
+        assert!(KindFilter::Casks.matches(PackageKind::Cask));
+        assert!(!KindFilter::Casks.matches(PackageKind::Formula));
+    }
+
+    #[test]
+    fn job_progress_tracks_stages_percentages_and_is_monotonic() {
+        let mut job = JobOutput {
+            id: 1,
+            command: "brew install --formula ripgrep".to_string(),
+            lines: Vec::new(),
+            running: true,
+            exit_code: None,
+            started_at: "12:00:00".to_string(),
+            progress: 0.0,
+            stage: "Starting...".to_string(),
+        };
+
+        job.update_progress_from_line("==> Fetching ripgrep");
+        assert!((job.progress - 0.18).abs() < 1e-6);
+        assert_eq!(job.stage, "Fetching ripgrep");
+
+        job.update_progress_from_line("==> Downloading https://example.com/rg.tar.gz");
+        assert!((job.progress - 0.35).abs() < 1e-6);
+        assert_eq!(job.stage, "Downloading https://example.com/rg.tar.gz");
+
+        job.update_progress_from_line("###### 50.0%");
+        assert!((job.progress - 0.475).abs() < 1e-6);
+
+        job.update_progress_from_line("###### 150%");
+        assert!((job.progress - 0.60).abs() < 1e-6);
+
+        // Earlier stage line must not regress progress
+        job.update_progress_from_line("==> Fetching dep");
+        assert!((job.progress - 0.60).abs() < 1e-6);
+
+        job.update_progress_from_line("==> Verifying checksum");
+        assert!((job.progress - 0.60).abs() < 1e-6);
+        assert_eq!(job.stage, "Verifying checksum");
+
+        job.update_progress_from_line("==> Pouring ripgrep.tar.gz");
+        assert!((job.progress - 0.72).abs() < 1e-6);
+        assert_eq!(job.stage, "Pouring ripgrep.tar.gz");
+
+        job.update_progress_from_line("==> Caveats");
+        assert!((job.progress - 0.90).abs() < 1e-6);
+        assert_eq!(job.stage, "Caveats");
+
+        job.update_progress_from_line("🍺  ripgrep was successfully installed!");
+        assert!((job.progress - 1.0).abs() < 1e-6);
+        assert_eq!(job.stage, "Installed");
+
+        let mut cask_job = JobOutput {
+            id: 2,
+            command: "brew install --cask app".to_string(),
+            lines: Vec::new(),
+            running: true,
+            exit_code: None,
+            started_at: "12:00:00".to_string(),
+            progress: 0.0,
+            stage: String::new(),
+        };
+        cask_job.update_progress_from_line("==> Moving App to Applications");
+        assert!((cask_job.progress - 0.72).abs() < 1e-6);
+        cask_job.update_progress_from_line("==> Checking quarantine");
+        assert!((cask_job.progress - 0.72).abs() < 1e-6);
+        cask_job.update_progress_from_line("app was successfully installed!");
+        assert!((cask_job.progress - 1.0).abs() < 1e-6);
+        assert_eq!(cask_job.stage, "Installed");
+    }
+
+    #[test]
+    fn search_score_covers_all_relevance_tiers_and_edge_cases() {
+        let mut pkg = mk_pkg("vscode", "Visual Studio Code", "Code editor");
+        pkg.full_name = "custom/tap/vscode".to_string();
+        pkg.tap = "custom/tap".to_string();
+
+        assert_eq!(search_score(&pkg, ""), Some(0));
+        assert_eq!(search_score(&pkg, "   "), Some(0));
+        assert_eq!(search_score(&pkg, "VSCODE"), Some(0));
+        assert_eq!(search_score(&pkg, "visual studio code"), Some(0));
+        assert_eq!(search_score(&pkg, "custom/tap/vscode"), Some(0));
+        assert_eq!(search_score(&pkg, "visual"), Some(1));
+        assert_eq!(search_score(&pkg, "studio"), Some(2));
+        assert_eq!(search_score(&pkg, "visual code"), Some(3));
+        assert_eq!(search_score(&pkg, "custom editor"), Some(4));
+        assert_eq!(search_score(&pkg, "missing"), None);
+
+        let mut no_desc = mk_pkg("fd", "fd", "");
+        no_desc.description = None;
+        assert_eq!(search_score(&no_desc, "fd"), Some(0));
+        assert_eq!(search_score(&no_desc, "finder"), None);
+    }
 }

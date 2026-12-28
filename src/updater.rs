@@ -180,3 +180,52 @@ pub fn open_url(url: &str) {
     }
     let _ = cmd.spawn();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_semver_handles_valid_and_invalid_strings() {
+        assert_eq!(parse_semver("0.1.43"), Some((0, 1, 43)));
+        assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_semver("  v10.20.30  "), Some((10, 20, 30)));
+
+        assert_eq!(parse_semver(""), None);
+        assert_eq!(parse_semver("1.2"), None);
+        assert_eq!(parse_semver("1.2.3.4"), None);
+        assert_eq!(parse_semver("1.2.x"), None);
+        assert_eq!(parse_semver("v1.2.3-beta.1"), None);
+        assert_eq!(parse_semver("-1.0.0"), None);
+    }
+
+    #[test]
+    fn is_newer_compares_versions_accurately() {
+        assert!(is_newer("0.1.44", "0.1.43"));
+        assert!(is_newer("v0.2.0", "0.1.99"));
+        assert!(is_newer("1.0.0", "v0.9.9"));
+
+        assert!(!is_newer("0.1.43", "0.1.43"));
+        assert!(!is_newer("v0.1.43", "0.1.43"));
+        assert!(!is_newer("0.1.42", "0.1.43"));
+        assert!(!is_newer("invalid", "0.1.43"));
+        assert!(!is_newer("0.2.0", "invalid"));
+    }
+
+    #[test]
+    fn current_version_is_valid_semver() {
+        assert!(parse_semver(CURRENT_VERSION).is_some());
+    }
+
+    #[test]
+    fn download_and_replace_rejects_rootless_path() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let err = rt
+            .block_on(download_and_replace_appimage(
+                "https://example.invalid/app.AppImage".to_string(),
+                PathBuf::from(""),
+            ))
+            .expect_err("empty target path has no parent directory");
+        assert!(err.contains("Invalid AppImage path"));
+    }
+}

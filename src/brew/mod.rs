@@ -884,4 +884,480 @@ mod tests {
         assert!(cask.installed_on_request);
         assert!(!cask.installed_as_dependency);
     }
+
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "icedbrew_{prefix}_{}_{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn write_script(&self, name: &str, body: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, body).expect("write script");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod script");
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn resolve_brew_path_prefers_existing_custom_path() {
+        let dir = TempDir::new("resolve");
+        let fake_brew = dir.write_script("brew", "#!/bin/sh\nexit 0\n");
+        let custom = fake_brew.to_string_lossy().into_owned();
+        assert_eq!(resolve_brew_path(Some(&custom)), Some(fake_brew.clone()));
+        assert_eq!(
+            resolve_brew_path(Some(&format!("  {custom}  "))),
+            Some(fake_brew)
+        );
+    }
+
+    #[test]
+    fn brew_command_sets_safe_cwd_analytics_and_path() {
+        let cmd = brew_command(Path::new("/tmp/fake-brew"));
+        let std_cmd = cmd.as_std();
+        assert_eq!(std_cmd.get_current_dir(), Some(Path::new("/")));
+
+        let envs: std::collections::HashMap<_, _> = std_cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|x| x.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(
+            envs.get("HOMEBREW_NO_ANALYTICS").and_then(|v| v.as_deref()),
+            Some("1")
+        );
+        let path_val = envs
+            .get("PATH")
+            .and_then(|v| v.as_deref())
+            .expect("PATH should be set");
+        assert!(path_val.starts_with("/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin"));
+    }
+
+    #[test]
+    fn parse_outdated_supports_token_alias_empty_and_invalid_json() {
+        let json = br#"{
+            "formulae": [],
+            "casks": [{ "token": "zed" }]
+        }"#;
+        let set = parse_outdated_json(json).expect("valid outdated json");
+        assert!(set.contains(&("zed".to_string(), PackageKind::Cask)));
+
+        let empty = parse_outdated_json(br#"{}"#).expect("empty outdated json");
+        assert!(empty.is_empty());
+
+        assert!(parse_outdated_json(b"not json").is_err());
+    }
+
+    #[test]
+    fn parse_installed_handles_edge_cases_sorting_and_invalid_json() {
+        let json = br#"{
+            "formulae": [
+                {
+                    "name": "zlib",
+                    "full_name": "zlib",
+                    "tap": "homebrew/core",
+                    "pinned": true,
+                    "outdated": true,
+                    "dependencies": [],
+                    "conflicts_with": ["zlib-ng"],
+                    "installed": [{ "version": "1.3.1" }]
+                },
+                {
+                    "name": "alpha",
+                    "full_name": "alpha",
+                    "tap": "homebrew/core",
+                    "installed": [{ "version": "1.0.0", "installed_on_request": false, "installed_as_dependency": false }]
+                }
+            ],
+            "casks": [
+                {
+                    "token": "beta-cask",
+                    "name": [],
+                    "tap": "homebrew/cask",
+                    "version": "2.0",
+                    "installed": "1.9",
+                    "outdated": true
+                }
+            ]
+        }"#;
+
+        let pkgs = parse_installed_json(json).expect("valid installed json");
+        let names: Vec<&str> = pkgs.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["alpha", "beta-cask", "zlib"]);
+
+        // Explicit installed_as_dependency: false is respected
+        assert!(!pkgs[0].installed_on_request);
+        assert!(!pkgs[0].installed_as_dependency);
+
+        // Cask display_name falls back to token when name array is empty
+        assert_eq!(pkgs[1].display_name, "beta-cask");
+        assert!(pkgs[1].outdated);
+
+        // Missing installed_on_request & installed_as_dependency infers dependency=true
+        assert!(!pkgs[2].installed_on_request);
+        assert!(pkgs[2].installed_as_dependency);
+        assert!(pkgs[2].pinned);
+        assert_eq!(pkgs[2].conflicts_with, vec!["zlib-ng"]);
+
+        assert!(parse_installed_json(b"bad json").is_err());
+    }
+
+    #[test]
+    fn parse_custom_formula_and_cask_values() {
+        let f_json = serde_json::json!({
+            "name": "mycli",
+            "full_name": "owner/tools/mycli",
+            "tap": "owner/tools",
+            "desc": "Custom CLI",
+            "homepage": "https://example.com/mycli",
+            "license": "MIT",
+            "dependencies": ["curl"],
+            "versions": { "stable": "0.5.0" },
+            "ruby_source_path": "Formula/mycli.rb",
+            "deprecated": true
+        });
+        let f = parse_custom_formula_value(&f_json).expect("valid custom formula");
+        assert_eq!(f.name, "mycli");
+        assert_eq!(f.full_name, "owner/tools/mycli");
+        assert_eq!(f.stable_version.as_deref(), Some("0.5.0"));
+        assert_eq!(f.license.as_deref(), Some("MIT"));
+        assert_eq!(f.dependencies, vec!["curl"]);
+        assert!(f.deprecated);
+        assert_eq!(
+            f.source_url.as_deref(),
+            Some("https://github.com/owner/homebrew-tools/blob/HEAD/Formula/mycli.rb")
+        );
+        assert!(parse_custom_formula_value(&serde_json::json!({})).is_none());
+
+        let c_json = serde_json::json!({
+            "token": "myapp",
+            "tap": "owner/homebrew-apps",
+            "version": "1.2.3",
+            "url": "https://example.com/myapp.AppImage",
+            "disabled": true
+        });
+        let c = parse_custom_cask_value(&c_json).expect("valid custom cask");
+        assert_eq!(c.name, "myapp");
+        assert_eq!(c.full_name, "myapp");
+        assert_eq!(c.display_name, "myapp");
+        assert!(c.disabled);
+        assert_eq!(
+            c.source_url.as_deref(),
+            Some("https://github.com/owner/homebrew-apps")
+        );
+        assert!(parse_custom_cask_value(&serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn tap_urls_and_rb_metadata_parsing() {
+        assert_eq!(
+            tap_repo_url("prudviteja99/tools"),
+            Some("https://github.com/prudviteja99/homebrew-tools".to_string())
+        );
+        assert_eq!(
+            tap_repo_url("prudviteja99/homebrew-tools"),
+            Some("https://github.com/prudviteja99/homebrew-tools".to_string())
+        );
+        assert_eq!(tap_repo_url("invalid"), None);
+        assert_eq!(tap_repo_url("a/b/c"), None);
+
+        assert_eq!(
+            tap_file_url("owner/tools", Some("/Casks/app.rb")),
+            Some("https://github.com/owner/homebrew-tools/blob/HEAD/Casks/app.rb".to_string())
+        );
+        assert_eq!(
+            tap_file_url("owner/tools", Some("")),
+            Some("https://github.com/owner/homebrew-tools".to_string())
+        );
+
+        assert_eq!(
+            extract_rb_string_arg("name \"My App\"", "name"),
+            Some("My App".to_string())
+        );
+        assert_eq!(
+            extract_rb_string_arg("desc 'Single quoted'", "desc"),
+            Some("Single quoted".to_string())
+        );
+        assert_eq!(extract_rb_string_arg("name_alt \"No\"", "name"), None);
+        assert_eq!(extract_rb_string_arg("license :mit", "license"), None);
+        assert_eq!(extract_rb_string_arg("name \"Unclosed", "name"), None);
+
+        let dir = TempDir::new("rb_meta");
+        std::fs::create_dir_all(dir.0.join("Casks")).unwrap();
+        std::fs::write(
+            dir.0.join("Casks/demo.rb"),
+            r#"
+cask "demo" do
+  version "1.4.0"
+  url "https://example.com/demo-#{version}.tar.gz"
+  name "Demo App"
+  desc "A demo desktop app"
+  homepage "https://example.com"
+end
+"#,
+        )
+        .unwrap();
+
+        let meta = parse_rb_metadata(dir.0.to_str().unwrap(), PackageKind::Cask, "demo")
+            .expect("should parse cask rb");
+        assert_eq!(meta.rel_path.as_deref(), Some("Casks/demo.rb"));
+        assert_eq!(meta.display_name.as_deref(), Some("Demo App"));
+        assert_eq!(meta.version.as_deref(), Some("1.4.0"));
+        assert_eq!(
+            meta.url.as_deref(),
+            Some("https://example.com/demo-1.4.0.tar.gz")
+        );
+        assert_eq!(meta.homepage.as_deref(), Some("https://example.com"));
+        assert!(parse_rb_metadata(dir.0.to_str().unwrap(), PackageKind::Cask, "missing").is_none());
+    }
+
+    fn block_on<F: std::future::Future>(fut: F) -> F::Output {
+        tokio::runtime::Runtime::new()
+            .expect("tokio runtime")
+            .block_on(fut)
+    }
+
+    #[test]
+    fn probe_environment_and_fetch_taps_and_cleanup_with_fake_brew() {
+        block_on(async {
+            let dir = TempDir::new("fake_brew_basic");
+            let brew = dir.write_script(
+                "brew",
+                r#"#!/bin/sh
+case "$1" in
+  --version) echo "Homebrew 4.5.0";;
+  --prefix) echo "/home/linuxbrew/.linuxbrew";;
+  tap) printf "homebrew/core\n\nowner/tools\n";;
+  cleanup) printf "Would remove: /tmp/a\nWould remove approximately 42MB.\n";;
+  *) exit 1;;
+esac
+"#,
+            );
+
+            let env = probe_environment(Some(brew.to_string_lossy().into_owned())).await;
+            assert!(env.installed);
+            assert_eq!(env.version.as_deref(), Some("Homebrew 4.5.0"));
+            assert_eq!(env.prefix.as_deref(), Some("/home/linuxbrew/.linuxbrew"));
+
+            let taps = fetch_taps(brew.clone()).await.expect("fetch taps");
+            assert_eq!(taps, vec!["homebrew/core", "owner/tools"]);
+
+            let summary = cleanup_dry_run(brew).await.expect("cleanup dry run");
+            assert_eq!(summary, "Would remove approximately 42MB.");
+
+            let empty_cleanup = dir.write_script("brew_empty", "#!/bin/sh\nexit 0\n");
+            let summary = cleanup_dry_run(empty_cleanup).await.expect("empty cleanup");
+            assert_eq!(summary, "Nothing to clean up");
+
+            let failing = dir.write_script("brew_fail", "#!/bin/sh\necho 'boom' >&2\nexit 1\n");
+            let err = fetch_taps(failing).await.expect_err("should fail");
+            assert_eq!(err, "boom");
+        });
+    }
+
+    #[test]
+    fn fetch_installed_merges_outdated_flags() {
+        block_on(async {
+            let dir = TempDir::new("fake_brew_inst");
+            let brew = dir.write_script(
+                "brew",
+                r#"#!/bin/sh
+if [ "$1" = "info" ]; then
+  cat <<'EOF'
+{
+  "formulae": [
+    {
+      "name": "ripgrep",
+      "full_name": "ripgrep",
+      "tap": "homebrew/core",
+      "outdated": false,
+      "versions": { "stable": "14.1.0" },
+      "installed": [{ "version": "14.0.0", "installed_on_request": true }]
+    },
+    {
+      "name": "jq",
+      "full_name": "jq",
+      "tap": "homebrew/core",
+      "outdated": false,
+      "versions": { "stable": "1.7.1" },
+      "installed": [{ "version": "1.7.1", "installed_on_request": true }]
+    }
+  ],
+  "casks": [
+    {
+      "token": "zed",
+      "name": ["Zed"],
+      "tap": "homebrew/cask",
+      "version": "0.180.0",
+      "installed": "0.179.0",
+      "outdated": false
+    }
+  ]
+}
+EOF
+elif [ "$1" = "outdated" ]; then
+  cat <<'EOF'
+{
+  "formulae": [{ "name": "ripgrep" }],
+  "casks": [{ "name": "zed" }]
+}
+EOF
+fi
+"#,
+            );
+
+            let pkgs = fetch_installed(brew).await.expect("fetch installed");
+            let rg = pkgs.iter().find(|p| p.name == "ripgrep").unwrap();
+            let jq = pkgs.iter().find(|p| p.name == "jq").unwrap();
+            let zed = pkgs.iter().find(|p| p.name == "zed").unwrap();
+            assert!(rg.outdated);
+            assert!(!jq.outdated);
+            assert!(zed.outdated);
+        });
+    }
+
+    #[test]
+    fn fetch_custom_tap_packages_detects_untrusted_and_falls_back_to_rb() {
+        block_on(async {
+            let dir = TempDir::new("fake_brew_taps");
+            let tap_dir = dir.0.join("tap_repo");
+            std::fs::create_dir_all(tap_dir.join("Casks")).unwrap();
+            std::fs::write(
+                tap_dir.join("Casks/untrusted-app.rb"),
+                "cask \"untrusted-app\" do\n  version \"2.0.0\"\n  name \"Untrusted App\"\n  desc \"Fallback description\"\nend\n",
+            )
+            .unwrap();
+
+            let script = format!(
+                r#"#!/bin/sh
+if [ "$1" = "tap-info" ]; then
+  cat <<'EOF'
+[
+  {{ "name": "homebrew/core", "formula_names": ["git"], "cask_tokens": [] }},
+  {{ "name": "owner/tools", "path": "{tap_path}", "formula_names": ["owner/tools/tool-a"], "cask_tokens": ["owner/tools/untrusted-app"] }}
+]
+EOF
+elif [ "$1" = "info" ] && [ "$3" = "--formula" ]; then
+  cat <<'EOF'
+{{
+  "formulae": [
+    {{ "name": "tool-a", "full_name": "owner/tools/tool-a", "tap": "owner/tools", "versions": {{ "stable": "1.0.0" }} }}
+  ]
+}}
+EOF
+elif [ "$1" = "info" ] && [ "$3" = "--cask" ]; then
+  echo "Error: Refusing to load cask from untrusted tap owner/tools" >&2
+  exit 1
+fi
+"#,
+                tap_path = tap_dir.display()
+            );
+            let brew = dir.write_script("brew", &script);
+
+            let res = fetch_custom_tap_packages(brew).await.expect("custom taps");
+            assert!(res.untrusted_taps.contains("owner/tools"));
+            assert_eq!(res.packages.len(), 2);
+
+            let formula = res.packages.iter().find(|p| p.name == "tool-a").unwrap();
+            assert_eq!(formula.stable_version.as_deref(), Some("1.0.0"));
+
+            let cask = res.packages.iter().find(|p| p.name == "untrusted-app").unwrap();
+            assert_eq!(cask.display_name, "Untrusted App");
+            assert_eq!(cask.stable_version.as_deref(), Some("2.0.0"));
+            assert_eq!(cask.description.as_deref(), Some("Fallback description"));
+        });
+    }
+
+    #[test]
+    fn run_brew_sequence_streams_output_stops_on_failure_and_handles_missing_binary() {
+        block_on(async {
+            let dir = TempDir::new("fake_brew_stream");
+            let brew = dir.write_script(
+                "brew",
+                r#"#!/bin/sh
+if [ "$1" = "first" ]; then
+  echo "out1"
+  echo "err1" >&2
+  exit 0
+elif [ "$1" = "second" ]; then
+  echo "out2"
+  exit 0
+elif [ "$1" = "fail" ]; then
+  echo "failing"
+  exit 7
+fi
+"#,
+            );
+
+            // Multi-command success
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            run_brew_sequence(
+                1,
+                brew.clone(),
+                vec![vec!["first".into()], vec!["second".into()]],
+                tx,
+            )
+            .await;
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(1, l) if l == "out1")));
+            assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(1, l) if l == "err1")));
+            assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(1, l) if l == "\n$ brew second")));
+            assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(1, l) if l == "out2")));
+            assert!(matches!(events.last(), Some(StreamEvent::Finished(1, 0))));
+
+            // Failure stops sequence before second command
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            run_brew_sequence(
+                2,
+                brew,
+                vec![vec!["fail".into()], vec!["second".into()]],
+                tx,
+            )
+            .await;
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            assert!(!events.iter().any(|e| matches!(e, StreamEvent::Line(2, l) if l == "out2")));
+            assert!(matches!(events.last(), Some(StreamEvent::Finished(2, 7))));
+
+            // Missing binary reports spawn error and exit -1
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            run_brew_sequence(
+                3,
+                dir.0.join("does-not-exist"),
+                vec![vec!["update".into()]],
+                tx,
+            )
+            .await;
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+            assert!(events.iter().any(|e| matches!(e, StreamEvent::Line(3, l) if l.contains("ERROR spawning brew"))));
+            assert!(matches!(events.last(), Some(StreamEvent::Finished(3, -1))));
+        });
+    }
 }

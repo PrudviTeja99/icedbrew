@@ -308,7 +308,7 @@ impl BrewLinuxApp {
         if let Some(inst) = self
             .installed
             .iter()
-            .find(|p| &p.name == name && &p.kind == kind)
+            .find(|p| (&p.full_name == name || &p.name == name) && &p.kind == kind)
         {
             let mut merged = inst.clone();
             if let Some(cat) = cat_pkg {

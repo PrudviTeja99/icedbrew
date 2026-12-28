@@ -806,6 +806,7 @@ impl BrewLinuxApp {
                 if self.selected_package.is_some() {
                     self.selected_package = None;
                     self.confirm_uninstall = None;
+                    self.uninstall_zap = false;
                 } else if self.tab == SidebarTab::Library && !self.library_search_query.is_empty()
                 {
                     self.library_search_query.clear();
@@ -1120,5 +1121,470 @@ mod tests {
             match_target_job(&finished, "node", "node", PackageKind::Formula, true),
             None
         );
+    }
+
+    fn mk_pkg(name: &str, full_name: &str, kind: PackageKind, tap: &str) -> Package {
+        Package {
+            name: name.to_string(),
+            full_name: full_name.to_string(),
+            display_name: name.to_string(),
+            kind,
+            installed_version: None,
+            stable_version: Some("1.0.0".to_string()),
+            description: Some("desc".to_string()),
+            homepage: None,
+            source_url: None,
+            upstream_url: None,
+            license: None,
+            tap: tap.to_string(),
+            outdated: false,
+            pinned: false,
+            installed_on_request: false,
+            installed_as_dependency: false,
+            deprecated: false,
+            disabled: false,
+            linux_arches: vec!["x86_64_linux".to_string()],
+            dependencies: Vec::new(),
+            conflicts_with: Vec::new(),
+        }
+    }
+
+    fn make_test_app() -> BrewLinuxApp {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        BrewLinuxApp {
+            tab: SidebarTab::Dashboard,
+            dark_mode: true,
+            env: BrewEnvironment {
+                installed: true,
+                version: Some("Homebrew 4.5.0".to_string()),
+                prefix: Some("/home/linuxbrew/.linuxbrew".to_string()),
+                path_used: Some("/fake/bin/brew".to_string()),
+            },
+            custom_brew_path: String::new(),
+            catalog: None,
+            catalog_loading: false,
+            catalog_error: None,
+            installed: Vec::new(),
+            installed_loading: false,
+            installed_error: None,
+            search_query: String::new(),
+            kind_filter: KindFilter::Casks,
+            arch_filter: LinuxArchFilter::Auto,
+            tap_filter: None,
+            library_search_query: String::new(),
+            library_kind_filter: KindFilter::Casks,
+            library_scope: LibraryScope::All,
+            view_mode: ViewMode::List,
+            hide_deprecated: true,
+            auto_refresh_catalog: true,
+            discover_limit: PAGE_SIZE,
+            selected_package: None,
+            confirm_uninstall: None,
+            uninstall_zap: false,
+            jobs: Vec::new(),
+            next_job_id: 1,
+            copied_job_id: None,
+            job_expanded_overrides: HashMap::new(),
+            stream_tx: Some(tx),
+            status_banner: None,
+            available_update: None,
+            checking_update: false,
+            updating_app: false,
+            update_ready_to_restart: false,
+            update_status: None,
+            appimage_path: None,
+            taps: Vec::new(),
+            custom_tap_packages: Vec::new(),
+            untrusted_taps: HashSet::new(),
+            tap_input: String::new(),
+            cleanup_preview: None,
+            icon_cache: HashMap::new(),
+            icon_inflight: HashSet::new(),
+        }
+    }
+
+    #[test]
+    fn library_scope_display_and_matching() {
+        assert_eq!(LibraryScope::All.to_string(), "All Installed");
+        assert_eq!(LibraryScope::Requested.to_string(), "Requested");
+        assert_eq!(LibraryScope::Dependencies.to_string(), "Dependencies");
+
+        let mut req = mk_pkg("git", "git", PackageKind::Formula, "homebrew/core");
+        req.installed_on_request = true;
+        let mut dep = mk_pkg("zlib", "zlib", PackageKind::Formula, "homebrew/core");
+        dep.installed_as_dependency = true;
+
+        assert!(LibraryScope::All.matches(&req));
+        assert!(LibraryScope::All.matches(&dep));
+        assert!(LibraryScope::Requested.matches(&req));
+        assert!(!LibraryScope::Requested.matches(&dep));
+        assert!(!LibraryScope::Dependencies.matches(&req));
+        assert!(LibraryScope::Dependencies.matches(&dep));
+
+        assert_eq!(KindFilter::Casks.to_string(), "Graphical Apps");
+        assert_eq!(LinuxArchFilter::X86_64.to_string(), "x86_64_linux");
+    }
+
+    #[test]
+    fn job_matcher_handles_pin_unpin_chained_and_empty_target_upgrades() {
+        let pin = fake_job("brew pin --formula node", true);
+        assert_eq!(
+            match_target_job(&pin, "node", "node", PackageKind::Formula, false),
+            Some(PackageJobAction::Pinning)
+        );
+        let unpin = fake_job("brew unpin --formula node", true);
+        assert_eq!(
+            match_target_job(&unpin, "node", "node", PackageKind::Formula, false),
+            Some(PackageJobAction::Pinning)
+        );
+
+        let chained = fake_job("brew update && brew upgrade --greedy-auto-updates", true);
+        assert_eq!(
+            match_target_job(&chained, "firefox", "firefox", PackageKind::Cask, true),
+            Some(PackageJobAction::Upgrading)
+        );
+        assert_eq!(
+            match_target_job(&chained, "firefox", "firefox", PackageKind::Cask, false),
+            None
+        );
+
+        let formula_only = fake_job("brew upgrade --formula", true);
+        assert_eq!(
+            match_target_job(&formula_only, "git", "git", PackageKind::Formula, true),
+            Some(PackageJobAction::Upgrading)
+        );
+        assert_eq!(
+            match_target_job(&formula_only, "vlc", "vlc", PackageKind::Cask, true),
+            None
+        );
+
+        let cask_only = fake_job("brew upgrade --cask --greedy-auto-updates", true);
+        assert_eq!(
+            match_target_job(&cask_only, "vlc", "vlc", PackageKind::Cask, true),
+            Some(PackageJobAction::Upgrading)
+        );
+        assert_eq!(
+            match_target_job(&cask_only, "git", "git", PackageKind::Formula, true),
+            None
+        );
+
+        assert_eq!(
+            match_single_command("echo hi", "git", "git", PackageKind::Formula, true),
+            None
+        );
+        assert_eq!(PackageJobAction::Installing.label(), "Installing...");
+        assert_eq!(PackageJobAction::Reinstalling.label(), "Reinstalling...");
+        assert_eq!(PackageJobAction::Upgrading.label(), "Upgrading...");
+        assert_eq!(PackageJobAction::Uninstalling.label(), "Uninstalling...");
+        assert_eq!(PackageJobAction::Pinning.label(), "Updating...");
+    }
+
+    #[test]
+    fn app_title_theme_and_filter_navigation_messages() {
+        let mut app = make_test_app();
+        assert!(app.title().contains(updater::CURRENT_VERSION));
+        assert_eq!(app.theme(), Theme::Dark);
+        app.dark_mode = false;
+        assert_eq!(app.theme(), Theme::Light);
+
+        let _ = app.update(Message::SelectTab(SidebarTab::Discover));
+        assert_eq!(app.tab, SidebarTab::Discover);
+
+        let _ = app.update(Message::ShowMoreDiscover);
+        assert_eq!(app.discover_limit, PAGE_SIZE * 2);
+
+        let _ = app.update(Message::SearchChanged("firefox".to_string()));
+        assert_eq!(app.search_query, "firefox");
+        assert_eq!(app.discover_limit, PAGE_SIZE);
+
+        let _ = app.update(Message::KindFilterChanged(KindFilter::Formulae));
+        assert_eq!(app.kind_filter, KindFilter::Formulae);
+
+        let _ = app.update(Message::TapFilterChanged("owner/tools".to_string()));
+        assert_eq!(app.tap_filter.as_deref(), Some("owner/tools"));
+        let _ = app.update(Message::TapFilterChanged("All Taps".to_string()));
+        assert!(app.tap_filter.is_none());
+
+        let _ = app.update(Message::LibrarySearchChanged("ripgrep".to_string()));
+        assert_eq!(app.library_search_query, "ripgrep");
+        let _ = app.update(Message::LibraryKindFilterChanged(KindFilter::All));
+        assert_eq!(app.library_kind_filter, KindFilter::All);
+        let _ = app.update(Message::LibraryScopeChanged(LibraryScope::Requested));
+        assert_eq!(app.library_scope, LibraryScope::Requested);
+        let _ = app.update(Message::ViewModeChanged(ViewMode::Grid));
+        assert_eq!(app.view_mode, ViewMode::Grid);
+    }
+
+    #[test]
+    fn escape_closes_detail_then_clears_active_search() {
+        let mut app = make_test_app();
+        app.tab = SidebarTab::Library;
+        app.search_query = "vlc".to_string();
+        app.library_search_query = "git".to_string();
+        app.selected_package = Some(("git".to_string(), PackageKind::Formula));
+        app.confirm_uninstall = Some(("git".to_string(), PackageKind::Formula));
+        app.uninstall_zap = true;
+        app.discover_limit = PAGE_SIZE * 3;
+
+        let _ = app.update(Message::EscapePressed);
+        assert!(app.selected_package.is_none());
+        assert!(app.confirm_uninstall.is_none());
+        assert!(!app.uninstall_zap);
+        assert_eq!(app.library_search_query, "git");
+        assert_eq!(app.search_query, "vlc");
+
+        let _ = app.update(Message::EscapePressed);
+        assert!(app.library_search_query.is_empty());
+        assert_eq!(app.search_query, "vlc");
+
+        let _ = app.update(Message::EscapePressed);
+        assert!(app.search_query.is_empty());
+        assert_eq!(app.discover_limit, PAGE_SIZE);
+    }
+
+    #[test]
+    fn package_actions_spawn_expected_commands_and_deduplicate_busy_targets() {
+        let mut app = make_test_app();
+
+        // Install + duplicate ignored while running
+        let _ = app.update(Message::InstallPackage("ripgrep".into(), PackageKind::Formula));
+        assert_eq!(app.jobs.len(), 1);
+        assert_eq!(app.jobs[0].command, "brew install --formula ripgrep");
+        let _ = app.update(Message::InstallPackage("ripgrep".into(), PackageKind::Formula));
+        assert_eq!(app.jobs.len(), 1);
+
+        // Request uninstall -> toggle zap -> cancel resets state
+        let _ = app.update(Message::RequestUninstall("firefox".into(), PackageKind::Cask));
+        assert_eq!(
+            app.confirm_uninstall,
+            Some(("firefox".into(), PackageKind::Cask))
+        );
+        let _ = app.update(Message::ToggleUninstallZap(true));
+        assert!(app.uninstall_zap);
+        let _ = app.update(Message::CancelUninstall);
+        assert!(app.confirm_uninstall.is_none());
+        assert!(!app.uninstall_zap);
+
+        // Confirmed cask uninstall with --zap
+        let _ = app.update(Message::RequestUninstall("firefox".into(), PackageKind::Cask));
+        let _ = app.update(Message::ToggleUninstallZap(true));
+        let _ = app.update(Message::UninstallPackage("firefox".into(), PackageKind::Cask));
+        assert_eq!(app.jobs[0].command, "brew uninstall --cask --zap firefox");
+        assert!(!app.uninstall_zap);
+
+        // Formula ignores --zap even if flag is true
+        let _ = app.update(Message::ToggleUninstallZap(true));
+        let _ = app.update(Message::UninstallPackage("jq".into(), PackageKind::Formula));
+        assert_eq!(app.jobs[0].command, "brew uninstall --formula jq");
+
+        // Reinstall, upgrade, pin/unpin
+        let _ = app.update(Message::ReinstallPackage("fd".into(), PackageKind::Formula));
+        assert_eq!(app.jobs[0].command, "brew reinstall --formula fd");
+        let _ = app.update(Message::UpgradePackage("bat".into(), PackageKind::Formula));
+        assert_eq!(app.jobs[0].command, "brew upgrade --formula bat");
+        let _ = app.update(Message::PinPackage("node".into(), PackageKind::Formula, true));
+        assert_eq!(app.jobs[0].command, "brew pin --formula node");
+        let _ = app.update(Message::PinPackage("go".into(), PackageKind::Formula, false));
+        assert_eq!(app.jobs[0].command, "brew unpin --formula go");
+
+        // Doctor, cleanup clears preview, taps ignore blank input
+        app.cleanup_preview = Some("50MB".into());
+        let _ = app.update(Message::RunCleanup);
+        assert!(app.cleanup_preview.is_none());
+        assert_eq!(app.jobs[0].command, "brew cleanup");
+
+        let _ = app.update(Message::RunDoctor);
+        assert_eq!(app.jobs[0].command, "brew doctor");
+
+        let _ = app.update(Message::TapInputChanged("   ".into()));
+        let count_before = app.jobs.len();
+        let _ = app.update(Message::AddTap);
+        assert_eq!(app.jobs.len(), count_before);
+
+        let _ = app.update(Message::TapInputChanged("  owner/tools  ".into()));
+        let _ = app.update(Message::AddTap);
+        assert!(app.tap_input.is_empty());
+        assert_eq!(app.jobs[0].command, "brew tap owner/tools");
+
+        let _ = app.update(Message::TrustTap("owner/tools".into()));
+        assert_eq!(app.jobs[0].command, "brew trust owner/tools");
+        let _ = app.update(Message::RemoveTap("owner/tools".into()));
+        assert_eq!(app.jobs[0].command, "brew untap owner/tools");
+    }
+
+    #[test]
+    fn upgrade_all_handles_partial_busy_and_pinned_packages() {
+        let mut app = make_test_app();
+        let mut node = mk_pkg("node", "node", PackageKind::Formula, "homebrew/core");
+        node.outdated = true;
+        let mut git = mk_pkg("git", "git", PackageKind::Formula, "homebrew/core");
+        git.outdated = true;
+        let mut pinned = mk_pkg("openssl@3", "openssl@3", PackageKind::Formula, "homebrew/core");
+        pinned.outdated = true;
+        pinned.pinned = true;
+        app.installed = vec![node, git, pinned];
+
+        // Start upgrading node individually so only git remains
+        let _ = app.update(Message::UpgradePackage("node".into(), PackageKind::Formula));
+        assert_eq!(app.upgrade_all_counts(), (1, 1));
+
+        let _ = app.update(Message::RunUpgradeAll);
+        assert_eq!(
+            app.jobs[0].command,
+            "brew update && brew upgrade --formula git"
+        );
+
+        // No remaining non-busy outdated packages -> no-op
+        let count_before = app.jobs.len();
+        let _ = app.update(Message::RunUpgradeAll);
+        assert_eq!(app.jobs.len(), count_before);
+
+        // Fresh app with no busy outdated packages runs full upgrade-all
+        let mut clean_app = make_test_app();
+        let _ = clean_app.update(Message::RunUpgradeAll);
+        assert_eq!(
+            clean_app.jobs[0].command,
+            "brew update && brew upgrade --greedy-auto-updates"
+        );
+        // Duplicate upgrade-all is ignored while running
+        let _ = clean_app.update(Message::RunUpgradeAll);
+        assert_eq!(clean_app.jobs.len(), 1);
+    }
+
+    #[test]
+    fn stream_events_clear_completed_jobs_and_activity_helpers() {
+        let mut app = make_test_app();
+        let _ = app.update(Message::RunBrewUpdate);
+        let first_id = app.jobs[0].id;
+        // Duplicate brew update while running is ignored
+        let _ = app.update(Message::RunBrewUpdate);
+        assert_eq!(app.jobs.len(), 1);
+
+        let _ = app.update(Message::StreamTick(StreamEvent::Line(
+            first_id,
+            "==> Fetching updates".into(),
+        )));
+        assert!(app.jobs[0].lines.iter().any(|l| l == "==> Fetching updates"));
+        assert!((app.jobs[0].progress - 0.18).abs() < 1e-6);
+
+        let (label, _, _) = app.job_status_badge(&app.jobs[0]);
+        assert_eq!(label, "Running...");
+
+        let _ = app.update(Message::StreamTick(StreamEvent::Finished(first_id, 0)));
+        assert!(!app.jobs[0].running);
+        assert_eq!(app.jobs[0].exit_code, Some(0));
+        assert_eq!(app.jobs[0].stage, "Completed");
+        let (label, _, _) = app.job_status_badge(&app.jobs[0]);
+        assert_eq!(label, "Success");
+
+        // Spawn a second job that stays running
+        let _ = app.update(Message::RunDoctor);
+        let second_id = app.jobs[0].id;
+        assert!(app.is_job_expanded(0, &app.jobs[0])); // index 0 expanded
+        assert!(!app.is_job_expanded(1, &app.jobs[1])); // completed non-first collapsed
+
+        let _ = app.update(Message::OpenActivityJob(first_id));
+        assert_eq!(app.tab, SidebarTab::Activity);
+        assert!(app.is_job_expanded(1, &app.jobs[1])); // overridden to expanded
+
+        app.copied_job_id = Some(first_id);
+        let _ = app.update(Message::ClearCompletedJobs);
+        assert_eq!(app.jobs.len(), 1);
+        assert_eq!(app.jobs[0].id, second_id);
+        assert!(!app.job_expanded_overrides.contains_key(&first_id));
+        assert!(app.copied_job_id.is_none());
+
+        app.jobs[0].running = false;
+        app.jobs[0].exit_code = Some(2);
+        let (label, _, _) = app.job_status_badge(&app.jobs[0]);
+        assert_eq!(label, "Exit 2");
+        assert!(app.is_job_expanded(1, &app.jobs[0])); // failed job expanded by default
+    }
+
+    #[test]
+    fn resolve_selected_merges_catalog_metadata_without_overwriting_installed() {
+        let mut app = make_test_app();
+        let mut inst = mk_pkg("ripgrep", "ripgrep", PackageKind::Formula, "homebrew/core");
+        inst.installed_version = Some("14.0.0".into());
+        inst.homepage = Some("https://installed-override.example".into());
+        inst.linux_arches = vec!["installed".into()];
+        app.installed = vec![inst];
+
+        let mut cat_pkg = mk_pkg("ripgrep", "ripgrep", PackageKind::Formula, "homebrew/core");
+        cat_pkg.license = Some("MIT".into());
+        cat_pkg.source_url = Some("https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/r/ripgrep.rb".into());
+        cat_pkg.upstream_url = Some("https://example.com/rg.tar.gz".into());
+        cat_pkg.homepage = Some("https://catalog.example".into());
+        cat_pkg.linux_arches = vec!["x86_64_linux".into(), "arm64_linux".into()];
+
+        app.catalog = Some(LinuxCatalog {
+            packages: vec![cat_pkg],
+            total_upstream_formulae: 1,
+            total_upstream_casks: 0,
+            linux_formula_count: 1,
+            linux_cask_count: 0,
+            as_of: chrono::Utc::now().to_rfc3339(),
+            source_label: "test".into(),
+        });
+
+        app.selected_package = Some(("ripgrep".into(), PackageKind::Formula));
+        let merged = app.resolve_selected().expect("should resolve selected");
+        assert_eq!(merged.installed_version.as_deref(), Some("14.0.0"));
+        assert_eq!(merged.homepage.as_deref(), Some("https://installed-override.example"));
+        assert_eq!(merged.license.as_deref(), Some("MIT"));
+        assert_eq!(merged.upstream_url.as_deref(), Some("https://example.com/rg.tar.gz"));
+        assert_eq!(merged.linux_arches, vec!["x86_64_linux", "arm64_linux"]);
+
+        assert!(app
+            .installed_map()
+            .contains_key(&("ripgrep".into(), PackageKind::Formula)));
+
+        // Custom-tap package selected by full_name (as Discover does) still merges installed state
+        let mut custom_inst = mk_pkg(
+            "mytool",
+            "owner/tools/mytool",
+            PackageKind::Formula,
+            "owner/tools",
+        );
+        custom_inst.installed_version = Some("0.9.0".into());
+        app.installed.push(custom_inst);
+        let custom_cat = mk_pkg(
+            "mytool",
+            "owner/tools/mytool",
+            PackageKind::Formula,
+            "owner/tools",
+        );
+        app.custom_tap_packages.push(custom_cat);
+        app.selected_package = Some(("owner/tools/mytool".into(), PackageKind::Formula));
+        let custom_merged = app.resolve_selected().expect("should resolve custom tap");
+        assert_eq!(custom_merged.installed_version.as_deref(), Some("0.9.0"));
+    }
+
+    #[test]
+    fn update_check_and_apply_messages_update_app_status() {
+        let mut app = make_test_app();
+        let info = UpdateInfo {
+            version: "9.9.9".into(),
+            release_url: "https://github.com/PrudviTeja99/icedbrew/releases/tag/9.9.9".into(),
+            asset_url: Some("https://example.com/app.AppImage".into()),
+        };
+
+        let _ = app.update(Message::UpdateCheckResult(Ok(Some(info))));
+        assert!(!app.checking_update);
+        assert_eq!(app.available_update.as_ref().unwrap().version, "9.9.9");
+        assert_eq!(app.update_status.as_deref(), Some("Update available: 9.9.9"));
+
+        let _ = app.update(Message::AppUpdateApplied(Ok(())));
+        assert!(app.update_ready_to_restart);
+
+        let _ = app.update(Message::AppUpdateApplied(Err("disk full".into())));
+        assert_eq!(app.update_status.as_deref(), Some("Update failed: disk full"));
+
+        let _ = app.update(Message::UpdateCheckResult(Ok(None)));
+        assert!(app.available_update.is_none());
+        assert!(app.update_status.as_deref().unwrap().contains("Up to date"));
+
+        let _ = app.update(Message::UpdateCheckResult(Err("network down".into())));
+        assert_eq!(app.update_status.as_deref(), Some("network down"));
     }
 }

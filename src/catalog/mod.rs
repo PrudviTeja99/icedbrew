@@ -456,3 +456,314 @@ struct RawCaskDependsOn {
     formula: Option<Vec<String>>,
     macos: Option<Value>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+    use serde_json::json;
+
+    #[test]
+    fn is_stale_checks_24h_threshold_and_invalid_timestamps() {
+        let make_cat = |as_of: &str| LinuxCatalog {
+            packages: Vec::new(),
+            total_upstream_formulae: 0,
+            total_upstream_casks: 0,
+            linux_formula_count: 0,
+            linux_cask_count: 0,
+            as_of: as_of.to_string(),
+            source_label: "test".to_string(),
+        };
+
+        let fresh = (Utc::now() - Duration::hours(2)).to_rfc3339();
+        assert!(!make_cat(&fresh).is_stale());
+
+        let exact_24h = (Utc::now() - Duration::hours(24)).to_rfc3339();
+        assert!(make_cat(&exact_24h).is_stale());
+
+        let old = (Utc::now() - Duration::hours(48)).to_rfc3339();
+        assert!(make_cat(&old).is_stale());
+
+        assert!(make_cat("unknown").is_stale());
+        assert!(make_cat("not-a-date").is_stale());
+    }
+
+    #[test]
+    fn gzip_and_gunzip_round_trip_and_reject_corrupt_data() {
+        let data = br#"[{"name":"ripgrep"}]"#;
+        let gz = gzip_bytes(data).expect("gzip encode");
+        assert_eq!(gunzip_bytes(&gz).expect("gzip decode"), data);
+
+        let empty_gz = gzip_bytes(b"").expect("gzip empty");
+        assert!(gunzip_bytes(&empty_gz).expect("gunzip empty").is_empty());
+
+        assert!(gunzip_bytes(b"not gzip").is_err());
+    }
+
+    #[test]
+    fn extract_formula_linux_arches_filters_and_sorts() {
+        assert!(extract_formula_linux_arches(&None).is_empty());
+        assert!(extract_formula_linux_arches(&Some(RawBottle { stable: None })).is_empty());
+
+        let mut files = HashMap::new();
+        files.insert("arm64_sonoma".to_string(), json!({}));
+        files.insert("ventura".to_string(), json!({}));
+        let mac_only = Some(RawBottle {
+            stable: Some(RawBottleStable { files }),
+        });
+        assert!(extract_formula_linux_arches(&mac_only).is_empty());
+
+        let mut files = HashMap::new();
+        files.insert("x86_64_linux".to_string(), json!({}));
+        files.insert("arm64_linux".to_string(), json!({}));
+        files.insert("all".to_string(), json!({}));
+        files.insert("arm64_sonoma".to_string(), json!({}));
+        let mixed = Some(RawBottle {
+            stable: Some(RawBottleStable { files }),
+        });
+        assert_eq!(
+            extract_formula_linux_arches(&mixed),
+            vec!["all", "arm64_linux", "x86_64_linux"]
+        );
+    }
+
+    #[test]
+    fn extract_cask_linux_arches_respects_macos_depends_on_inheritance_and_override() {
+        assert!(extract_cask_linux_arches(&None, None).is_empty());
+
+        let mut vars = HashMap::new();
+        vars.insert("arm64_sonoma".to_string(), json!({}));
+        assert!(extract_cask_linux_arches(&Some(vars), None).is_empty());
+
+        // Top-level macos dependency excludes linux variations unless overridden without macos
+        let top_macos = RawCaskDependsOn {
+            formula: None,
+            macos: Some(json!({ ">=": ["12"] })),
+        };
+        let mut vars = HashMap::new();
+        vars.insert("x86_64_linux".to_string(), json!({}));
+        vars.insert(
+            "arm64_linux".to_string(),
+            json!({ "depends_on": { "formula": ["libfoo"] } }),
+        );
+        assert_eq!(
+            extract_cask_linux_arches(&Some(vars), Some(&top_macos)),
+            vec!["arm64_linux"]
+        );
+
+        // Variation-level macos dependency excludes that variation even without top-level macos
+        let mut vars = HashMap::new();
+        vars.insert(
+            "x86_64_linux".to_string(),
+            json!({ "depends_on": { "macos": { ">=": ["13"] } } }),
+        );
+        vars.insert("arm64_linux".to_string(), json!({}));
+        assert_eq!(
+            extract_cask_linux_arches(&Some(vars), None),
+            vec!["arm64_linux"]
+        );
+    }
+
+    #[test]
+    fn extract_cask_linux_flag_prefers_host_arch_then_other_linux_then_default() {
+        assert!(extract_cask_linux_flag(&None, &[], "deprecated", true));
+        assert!(!extract_cask_linux_flag(&None, &[], "deprecated", false));
+
+        let preferred = if cfg!(target_arch = "aarch64") {
+            "arm64_linux"
+        } else {
+            "x86_64_linux"
+        };
+        let other = if cfg!(target_arch = "aarch64") {
+            "x86_64_linux"
+        } else {
+            "arm64_linux"
+        };
+
+        let mut vars = HashMap::new();
+        vars.insert(preferred.to_string(), json!({ "deprecated": false }));
+        vars.insert(other.to_string(), json!({ "deprecated": true }));
+        let arches = vec!["arm64_linux".to_string(), "x86_64_linux".to_string()];
+        assert!(!extract_cask_linux_flag(&Some(vars.clone()), &arches, "deprecated", true));
+
+        // When preferred lacks the field, fall back to the other Linux arch
+        vars.insert(preferred.to_string(), json!({}));
+        assert!(extract_cask_linux_flag(&Some(vars), &arches, "deprecated", false));
+
+        // When neither variation has the field, fall back to top-level default
+        let mut vars_empty = HashMap::new();
+        vars_empty.insert(preferred.to_string(), json!({}));
+        assert!(extract_cask_linux_flag(&Some(vars_empty), &arches, "disabled", true));
+    }
+
+    #[test]
+    fn extract_cask_linux_url_and_brew_github_url_and_license() {
+        let mut vars = HashMap::new();
+        vars.insert(
+            "arm64_linux".to_string(),
+            json!({ "url": "https://example.com/arm64.tar.gz" }),
+        );
+        assert_eq!(
+            extract_cask_linux_url(&Some(vars.clone())),
+            Some("https://example.com/arm64.tar.gz".to_string())
+        );
+        vars.insert(
+            "x86_64_linux".to_string(),
+            json!({ "url": "https://example.com/x86.tar.gz" }),
+        );
+        assert_eq!(
+            extract_cask_linux_url(&Some(vars)),
+            Some("https://example.com/x86.tar.gz".to_string())
+        );
+        assert_eq!(extract_cask_linux_url(&None), None);
+
+        assert_eq!(
+            build_brew_github_url("homebrew/core", Some("/Formula/r/ripgrep.rb")),
+            Some("https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/r/ripgrep.rb".to_string())
+        );
+        assert_eq!(
+            build_brew_github_url("homebrew/cask", Some("Casks/f/firefox.rb")),
+            Some("https://github.com/Homebrew/homebrew-cask/blob/HEAD/Casks/f/firefox.rb".to_string())
+        );
+        assert_eq!(build_brew_github_url("custom/tap", Some("Formula/x.rb")), None);
+        assert_eq!(build_brew_github_url("homebrew/core", None), None);
+
+        assert_eq!(extract_license(Some(json!("MIT"))), Some("MIT".to_string()));
+        assert_eq!(extract_license(Some(json!("   "))), None);
+        assert_eq!(
+            extract_license(Some(json!(["Apache-2.0", "MIT"]))),
+            Some("Apache-2.0".to_string())
+        );
+        assert_eq!(
+            extract_license(Some(json!({ "any_of": ["BSD-3-Clause", "GPL-2.0"] }))),
+            Some("BSD-3-Clause".to_string())
+        );
+        assert_eq!(extract_license(Some(json!(null))), None);
+        assert_eq!(extract_license(None), None);
+    }
+
+    #[test]
+    fn from_gz_bytes_filters_sorts_and_handles_errors() {
+        let formulae = json!([
+            {
+                "name": "zeta",
+                "full_name": "zeta",
+                "desc": "Linux formula",
+                "homepage": "https://example.com/zeta",
+                "license": "MIT",
+                "dependencies": ["openssl@3"],
+                "conflicts_with": ["zeta-old"],
+                "versions": { "stable": "1.0.0" },
+                "urls": { "stable": { "url": "https://example.com/zeta-1.0.tar.gz" } },
+                "ruby_source_path": "Formula/z/zeta.rb",
+                "tap": "homebrew/core",
+                "bottle": { "stable": { "files": { "x86_64_linux": {} } } }
+            },
+            {
+                "name": "mac-only-tool",
+                "full_name": "mac-only-tool",
+                "tap": "homebrew/core",
+                "bottle": { "stable": { "files": { "arm64_sonoma": {} } } }
+            }
+        ]);
+        let casks = json!([
+            {
+                "token": "alpha-app",
+                "name": [],
+                "desc": "Linux cask",
+                "homepage": "https://example.com/alpha",
+                "deprecated": true,
+                "version": "2.3.4",
+                "url": "https://example.com/mac.dmg",
+                "ruby_source_path": "Casks/a/alpha-app.rb",
+                "tap": "homebrew/cask",
+                "depends_on": { "formula": ["gtk4"] },
+                "variations": {
+                    "x86_64_linux": {
+                        "url": "https://example.com/linux.tar.gz",
+                        "deprecated": false
+                    },
+                    "arm64_linux": {
+                        "deprecated": false
+                    }
+                }
+            },
+            {
+                "token": "mac-only-app",
+                "name": ["Mac App"],
+                "tap": "homebrew/cask",
+                "variations": { "sonoma": {} }
+            }
+        ]);
+
+        let f_gz = gzip_bytes(&serde_json::to_vec(&formulae).unwrap()).unwrap();
+        let c_gz = gzip_bytes(&serde_json::to_vec(&casks).unwrap()).unwrap();
+        let cat = LinuxCatalog::from_gz_bytes(&f_gz, &c_gz, "invalid manifest", "Test Source")
+            .expect("valid catalog");
+
+        assert_eq!(cat.source_label, "Test Source");
+        assert_eq!(cat.as_of, "unknown");
+        assert_eq!(cat.total_upstream_formulae, 2);
+        assert_eq!(cat.total_upstream_casks, 2);
+        assert_eq!(cat.linux_formula_count, 1);
+        assert_eq!(cat.linux_cask_count, 1);
+        assert_eq!(cat.packages.len(), 2);
+
+        // Sorted case-insensitively: alpha-app before zeta
+        let cask = &cat.packages[0];
+        assert_eq!(cask.name, "alpha-app");
+        assert_eq!(cask.display_name, "alpha-app"); // fallback to token
+        assert_eq!(cask.kind, PackageKind::Cask);
+        assert!(!cask.deprecated); // overridden by Linux variation
+        assert_eq!(
+            cask.upstream_url.as_deref(),
+            Some("https://example.com/linux.tar.gz")
+        );
+        assert_eq!(cask.dependencies, vec!["gtk4"]);
+        assert_eq!(
+            cask.source_url.as_deref(),
+            Some("https://github.com/Homebrew/homebrew-cask/blob/HEAD/Casks/a/alpha-app.rb")
+        );
+
+        let formula = &cat.packages[1];
+        assert_eq!(formula.name, "zeta");
+        assert_eq!(formula.kind, PackageKind::Formula);
+        assert_eq!(formula.stable_version.as_deref(), Some("1.0.0"));
+        assert_eq!(formula.license.as_deref(), Some("MIT"));
+        assert_eq!(formula.dependencies, vec!["openssl@3"]);
+        assert_eq!(formula.conflicts_with, vec!["zeta-old"]);
+        assert_eq!(
+            formula.upstream_url.as_deref(),
+            Some("https://example.com/zeta-1.0.tar.gz")
+        );
+
+        let bad_gz = gzip_bytes(b"not json").unwrap();
+        assert!(LinuxCatalog::from_gz_bytes(&bad_gz, &c_gz, "{}", "t").is_err());
+        assert!(LinuxCatalog::from_gz_bytes(&f_gz, &bad_gz, "{}", "t").is_err());
+        assert!(LinuxCatalog::from_gz_bytes(b"corrupt", &c_gz, "{}", "t").is_err());
+    }
+
+    #[test]
+    fn bundled_snapshot_loads_valid_sorted_linux_catalog() {
+        let cat = LinuxCatalog::from_gz_bytes(
+            BUNDLED_FORMULA_GZ,
+            BUNDLED_CASK_GZ,
+            BUNDLED_MANIFEST,
+            "Bundled Snapshot",
+        )
+        .expect("bundled catalog snapshot should decode cleanly");
+
+        assert!(cat.linux_formula_count > 0);
+        assert!(cat.linux_cask_count > 0);
+        assert_eq!(
+            cat.packages.len(),
+            cat.linux_formula_count + cat.linux_cask_count
+        );
+        assert!(cat
+            .packages
+            .windows(2)
+            .all(|w| w[0].name.to_lowercase() <= w[1].name.to_lowercase()));
+        assert!(cat.packages.iter().all(|p| !p.linux_arches.is_empty()));
+        assert_ne!(cat.as_of, "unknown");
+    }
+}

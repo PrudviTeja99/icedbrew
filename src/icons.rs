@@ -288,4 +288,104 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn formula_skips_caskflow_and_uses_homepage_fallbacks() {
+        let urls = build_candidate_urls(
+            "ripgrep",
+            PackageKind::Formula,
+            Some("https://github.com/BurntSushi/ripgrep"),
+        );
+        assert_eq!(
+            urls,
+            vec![
+                "https://github.com/apple-touch-icon.png",
+                "https://github.com/favicon-32x32.png",
+                "https://www.google.com/s2/favicons?domain=github.com&sz=64",
+            ]
+        );
+        assert!(build_candidate_urls("ripgrep", PackageKind::Formula, None).is_empty());
+        assert!(build_candidate_urls("ripgrep", PackageKind::Formula, Some("   ")).is_empty());
+    }
+
+    #[test]
+    fn parse_origin_and_host_handles_schemes_ports_and_invalid_urls() {
+        assert_eq!(
+            parse_origin_and_host("https://example.com:8443/app/download"),
+            Some((
+                "https://example.com:8443".to_string(),
+                "example.com".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_origin_and_host("http://sub.domain.org"),
+            Some((
+                "http://sub.domain.org".to_string(),
+                "sub.domain.org".to_string()
+            ))
+        );
+        assert_eq!(parse_origin_and_host("ftp://example.com/file"), None);
+        assert_eq!(parse_origin_and_host("not-a-url"), None);
+        assert_eq!(parse_origin_and_host("https:///path"), None);
+        assert_eq!(parse_origin_and_host("https://:8080/path"), None);
+    }
+
+    #[test]
+    fn cached_icon_path_sanitizes_name_and_prefixes_kind() {
+        if let Some(cask_path) = cached_icon_path("owner/tap/my app@beta", PackageKind::Cask) {
+            let file_name = cask_path.file_name().unwrap().to_string_lossy();
+            assert_eq!(file_name, "cask_owner_tap_my_app_beta.png");
+        }
+        if let Some(formula_path) = cached_icon_path("python@3.12", PackageKind::Formula) {
+            let file_name = formula_path.file_name().unwrap().to_string_lossy();
+            assert_eq!(file_name, "formula_python_3.12.png");
+        }
+    }
+
+    fn make_png(width: u32, height: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 128, 0, 255]));
+        let mut out = Vec::new();
+        let mut cursor = Cursor::new(&mut out);
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode test png");
+        out
+    }
+
+    #[test]
+    fn decode_and_resize_thumbnails_large_images_and_rejects_corrupt_bytes() {
+        let small = make_png(32, 32);
+        let (w, h, rgba, png_bytes) = decode_and_resize(&small).expect("valid small png");
+        assert_eq!((w, h), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        assert!(!png_bytes.is_empty());
+
+        let large = make_png(128, 64);
+        let (w, h, rgba, png_bytes) = decode_and_resize(&large).expect("valid large png");
+        assert!(w <= 64 && h <= 64);
+        assert_eq!((w, h), (64, 32));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        assert!(image::load_from_memory(&png_bytes).is_ok());
+
+        assert!(decode_and_resize(b"not an image").is_none());
+    }
+
+    #[test]
+    fn miss_marker_detects_recent_miss_and_absent_marker() {
+        let dir = std::env::temp_dir().join(format!(
+            "icedbrew_icons_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let icon_path = dir.join("cask_demo.png");
+        assert_eq!(miss_marker_path(&icon_path), dir.join("cask_demo.miss"));
+        assert!(!is_recent_miss(&icon_path));
+
+        std::fs::write(miss_marker_path(&icon_path), b"").expect("write miss marker");
+        assert!(is_recent_miss(&icon_path));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
