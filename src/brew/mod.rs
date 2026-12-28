@@ -746,7 +746,7 @@ pub async fn run_brew_sequence(
                 #[cfg(unix)]
                 if let Some(pid) = child_pid {
                     let _ = std::process::Command::new("kill")
-                        .args(["-TERM", &format!("-{pid}")])
+                        .args(["-s", "TERM", "--", &format!("-{pid}")])
                         .status();
                 }
                 let _ = child.start_kill();
