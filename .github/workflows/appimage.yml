@@ -58,10 +58,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set version in Cargo.toml
+      - name: Set version in Cargo.toml and Cargo.lock
         run: |
           VERSION="${{ needs.prepare-version.outputs.version }}"
           sed -i -E "0,/^version\s*=\s*\"[^\"]+\"/s//version = \"${VERSION}\"/" Cargo.toml
+          awk -v v="${VERSION}" '
+            /^name = "icedbrew"$/ { print; hit=1; next }
+            hit && /^version = / { print "version = \"" v "\""; hit=0; next }
+            { print }
+          ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -97,11 +102,11 @@ jobs:
 
       - name: Run tests and clippy
         run: |
-          cargo test
-          cargo clippy --all-targets
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Assemble AppDir and package AppImage
         run: |
@@ -149,15 +154,20 @@ jobs:
           pattern: icedbrew-*-AppImage
           merge-multiple: true
 
-      - name: Commit bumped Cargo.toml (on main push)
+      - name: Commit bumped Cargo.toml and Cargo.lock (on main push)
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         run: |
           VERSION="${{ needs.prepare-version.outputs.version }}"
           sed -i -E "0,/^version\s*=\s*\"[^\"]+\"/s//version = \"${VERSION}\"/" Cargo.toml
+          awk -v v="${VERSION}" '
+            /^name = "icedbrew"$/ { print; hit=1; next }
+            hit && /^version = / { print "version = \"" v "\""; hit=0; next }
+            { print }
+          ' Cargo.lock > Cargo.lock.tmp && mv Cargo.lock.tmp Cargo.lock
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if ! git diff --quiet Cargo.toml; then
-            git add Cargo.toml
+          if ! git diff --quiet Cargo.toml Cargo.lock; then
+            git add Cargo.toml Cargo.lock
             git commit -m "chore: bump version to ${VERSION} [skip ci]"
             git push origin "HEAD:${GITHUB_REF#refs/heads/}"
           fi

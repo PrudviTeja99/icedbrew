@@ -46,7 +46,7 @@ impl BrewLinuxApp {
             button(text("Upgrade").size(font_size))
                 .style(theme::accent_button_style(dark))
                 .padding(pad)
-                .on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind))
+                .on_press(Message::UpgradePackage(pkg.install_target(), pkg.kind))
                 .into()
         }
     }
@@ -495,10 +495,11 @@ impl BrewLinuxApp {
         let is_outdated = installed.map(|p| p.outdated).unwrap_or(false);
         let is_pinned = installed.map(|p| p.pinned).unwrap_or(false);
 
+        let target_name = pkg.install_target();
         let confirming_uninstall = self
             .confirm_uninstall
             .as_ref()
-            .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
+            .map(|(n, k)| n == &target_name && k == &pkg.kind)
             .unwrap_or(false);
 
         let mut actions = Row::new().spacing(8);
@@ -524,7 +525,7 @@ impl BrewLinuxApp {
                         button(text("Confirm Uninstall").size(12))
                             .style(button::danger)
                             .padding([7, 12])
-                            .on_press(Message::UninstallPackage(pkg.name.clone(), pkg.kind)),
+                            .on_press(Message::UninstallPackage(target_name.clone(), pkg.kind)),
                         button(text("Cancel").size(12))
                             .style(theme::secondary_button_style(dark))
                             .padding([7, 12])
@@ -550,7 +551,7 @@ impl BrewLinuxApp {
                         .style(theme::accent_button_style(dark))
                         .padding([8, 14]);
                     if busy.is_none() {
-                        btn = btn.on_press(Message::UpgradePackage(pkg.name.clone(), pkg.kind));
+                        btn = btn.on_press(Message::UpgradePackage(target_name.clone(), pkg.kind));
                     }
                     actions = actions.push(btn);
                 }
@@ -567,14 +568,13 @@ impl BrewLinuxApp {
                         .padding([8, 14]);
                     if busy.is_none() {
                         btn = btn.on_press(Message::PinPackage(
-                            pkg.name.clone(),
+                            target_name.clone(),
                             pkg.kind,
                             !is_pinned,
                         ));
                     }
                     actions = actions.push(btn);
                 }
-                let target_name = pkg.install_target();
                 let reinstall_label = if busy == Some(PackageJobAction::Reinstalling) {
                     "Reinstalling..."
                 } else {
@@ -584,8 +584,8 @@ impl BrewLinuxApp {
                     .style(theme::secondary_button_style(dark))
                     .padding([8, 14]);
                 if busy.is_none() {
-                    reinstall_btn =
-                        reinstall_btn.on_press(Message::ReinstallPackage(target_name, pkg.kind));
+                    reinstall_btn = reinstall_btn
+                        .on_press(Message::ReinstallPackage(target_name.clone(), pkg.kind));
                 }
                 actions = actions.push(reinstall_btn);
 
@@ -599,7 +599,7 @@ impl BrewLinuxApp {
                     .padding([8, 14]);
                 if busy.is_none() {
                     uninstall_btn =
-                        uninstall_btn.on_press(Message::RequestUninstall(pkg.name.clone(), pkg.kind));
+                        uninstall_btn.on_press(Message::RequestUninstall(target_name, pkg.kind));
                 }
                 actions = actions.push(uninstall_btn);
             }

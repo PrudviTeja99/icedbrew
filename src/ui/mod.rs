@@ -1689,6 +1689,7 @@ mod tests {
     #[test]
     fn data_loading_and_icon_messages_update_app_state() {
         let mut app = make_test_app();
+        app.arch_filter = LinuxArchFilter::AllLinux;
         app.catalog_loading = true;
         app.installed_loading = true;
 
