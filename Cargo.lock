@@ -1849,7 +1849,7 @@ dependencies = [
 
 [[package]]
 name = "icedbrew"
-version = "0.1.44"
+version = "0.1.45"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
