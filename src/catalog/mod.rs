@@ -198,6 +198,14 @@ impl LinuxCatalog {
 }
 
 pub async fn refresh_catalog_from_network() -> Result<LinuxCatalog, String> {
+    refresh_catalog_from_urls(FORMULA_API_URL, CASK_API_URL, user_catalog_dir()).await
+}
+
+async fn refresh_catalog_from_urls(
+    formula_url: &str,
+    cask_url: &str,
+    target_dir: Option<PathBuf>,
+) -> Result<LinuxCatalog, String> {
     let client = reqwest::Client::builder()
         .user_agent("icedbrew/0.1")
         .timeout(std::time::Duration::from_secs(60))
@@ -205,7 +213,7 @@ pub async fn refresh_catalog_from_network() -> Result<LinuxCatalog, String> {
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let f_bytes = client
-        .get(FORMULA_API_URL)
+        .get(formula_url)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch formula.json: {e}"))?
@@ -216,7 +224,7 @@ pub async fn refresh_catalog_from_network() -> Result<LinuxCatalog, String> {
         .map_err(|e| format!("Failed reading formula.json: {e}"))?;
 
     let c_bytes = client
-        .get(CASK_API_URL)
+        .get(cask_url)
         .send()
         .await
         .map_err(|e| format!("Failed to fetch cask.json: {e}"))?
@@ -238,7 +246,7 @@ pub async fn refresh_catalog_from_network() -> Result<LinuxCatalog, String> {
     let manifest_str =
         serde_json::to_string_pretty(&manifest).map_err(|e| format!("Manifest JSON: {e}"))?;
 
-    if let Some(dir) = user_catalog_dir() {
+    if let Some(dir) = target_dir {
         std::fs::create_dir_all(&dir).map_err(|e| format!("Create catalog dir: {e}"))?;
         std::fs::write(dir.join("formula.json.gz"), &f_gz)
             .map_err(|e| format!("Write formula.json.gz: {e}"))?;
@@ -765,5 +773,73 @@ mod tests {
             .all(|w| w[0].name.to_lowercase() <= w[1].name.to_lowercase()));
         assert!(cat.packages.iter().all(|p| !p.linux_arches.is_empty()));
         assert_ne!(cat.as_of, "unknown");
+    }
+
+    fn spawn_json_server(status: &str, body: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    #[test]
+    fn refresh_catalog_from_urls_downloads_caches_and_handles_http_errors() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let dir = std::env::temp_dir().join(format!("icedbrew_cat_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let f_body = serde_json::to_vec(&json!([
+            {
+                "name": "rg",
+                "full_name": "rg",
+                "tap": "homebrew/core",
+                "bottle": { "stable": { "files": { "x86_64_linux": {} } } }
+            }
+        ]))
+        .unwrap();
+        let c_body = serde_json::to_vec(&json!([
+            {
+                "token": "app",
+                "name": ["App"],
+                "tap": "homebrew/cask",
+                "variations": { "x86_64_linux": {} }
+            }
+        ]))
+        .unwrap();
+
+        let f_url = spawn_json_server("200 OK", f_body);
+        let c_url = spawn_json_server("200 OK", c_body);
+
+        let cat = rt
+            .block_on(refresh_catalog_from_urls(&f_url, &c_url, Some(dir.clone())))
+            .expect("refresh should succeed");
+        assert_eq!(cat.source_label, "User Refreshed");
+        assert_eq!(cat.linux_formula_count, 1);
+        assert_eq!(cat.linux_cask_count, 1);
+        assert!(dir.join("formula.json.gz").is_file());
+        assert!(dir.join("cask.json.gz").is_file());
+        assert!(dir.join("manifest.json").is_file());
+
+        let err_url = spawn_json_server("503 Service Unavailable", b"down".to_vec());
+        assert!(rt
+            .block_on(refresh_catalog_from_urls(&err_url, &err_url, Some(dir.clone())))
+            .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

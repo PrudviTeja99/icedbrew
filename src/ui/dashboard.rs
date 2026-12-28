@@ -22,7 +22,11 @@ impl BrewLinuxApp {
             .iter()
             .filter(|p| p.kind == PackageKind::Cask)
             .count();
-        let outdated_pkgs: Vec<&Package> = self.installed.iter().filter(|p| p.outdated).collect();
+        let outdated_pkgs: Vec<&Package> = self
+            .installed
+            .iter()
+            .filter(|p| p.outdated && !p.pinned)
+            .collect();
         let outdated_count = outdated_pkgs.len();
 
         let (linux_f, linux_c, total_f, total_c) = if let Some(cat) = &self.catalog {

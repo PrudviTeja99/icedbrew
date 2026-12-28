@@ -128,6 +128,12 @@ pub enum Message {
     StreamReady(mpsc::UnboundedSender<StreamEvent>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiscoverEntry {
+    CustomTap(usize),
+    Catalog(usize),
+}
+
 pub struct BrewLinuxApp {
     tab: SidebarTab,
     dark_mode: bool,
@@ -150,6 +156,8 @@ pub struct BrewLinuxApp {
     hide_deprecated: bool,
     auto_refresh_catalog: bool,
     discover_limit: usize,
+    discover_cache: Vec<DiscoverEntry>,
+    discover_counts: (usize, usize, usize),
     selected_package: Option<(String, PackageKind)>,
     confirm_uninstall: Option<(String, PackageKind)>,
     uninstall_zap: bool,
@@ -200,6 +208,8 @@ impl BrewLinuxApp {
             hide_deprecated: cfg.hide_deprecated,
             auto_refresh_catalog: cfg.auto_refresh_catalog,
             discover_limit: PAGE_SIZE,
+            discover_cache: Vec::new(),
+            discover_counts: (0, 0, 0),
             selected_package: None,
             confirm_uninstall: None,
             uninstall_zap: false,
@@ -319,6 +329,7 @@ impl BrewLinuxApp {
                         self.catalog_error = None;
                         let stale = cat.is_stale();
                         self.catalog = Some(cat);
+                        self.rebuild_discover_cache();
                         let icon_task = self.prefetch_cask_icons();
                         if self.auto_refresh_catalog && stale {
                             let refresh_task = Task::perform(
@@ -345,6 +356,7 @@ impl BrewLinuxApp {
                             cat.linux_formula_count, cat.linux_cask_count
                         ));
                         self.catalog = Some(cat);
+                        self.rebuild_discover_cache();
                         return self.prefetch_cask_icons();
                     }
                     Err(e) => {
@@ -357,6 +369,7 @@ impl BrewLinuxApp {
             Message::CatalogAutoRefreshed(res) => {
                 if let Ok(cat) = res {
                     self.catalog = Some(cat);
+                    self.rebuild_discover_cache();
                     self.status_banner = Some("Catalog auto-refreshed".to_string());
                     return self.prefetch_cask_icons();
                 }
@@ -392,16 +405,19 @@ impl BrewLinuxApp {
             Message::SearchChanged(q) => {
                 self.search_query = q;
                 self.discover_limit = PAGE_SIZE;
+                self.rebuild_discover_cache();
                 self.prefetch_visible_discover_icons()
             }
             Message::KindFilterChanged(kf) => {
                 self.kind_filter = kf;
                 self.discover_limit = PAGE_SIZE;
+                self.rebuild_discover_cache();
                 self.prefetch_visible_discover_icons()
             }
             Message::ArchFilterChanged(af) => {
                 self.arch_filter = af;
                 self.discover_limit = PAGE_SIZE;
+                self.rebuild_discover_cache();
                 self.save_config();
                 self.prefetch_visible_discover_icons()
             }
@@ -412,6 +428,7 @@ impl BrewLinuxApp {
                     Some(tap)
                 };
                 self.discover_limit = PAGE_SIZE;
+                self.rebuild_discover_cache();
                 self.prefetch_visible_discover_icons()
             }
             Message::LibrarySearchChanged(q) => {
@@ -432,6 +449,8 @@ impl BrewLinuxApp {
             }
             Message::ToggleHideDeprecated(v) => {
                 self.hide_deprecated = v;
+                self.discover_limit = PAGE_SIZE;
+                self.rebuild_discover_cache();
                 self.save_config();
                 Task::none()
             }
@@ -624,6 +643,7 @@ impl BrewLinuxApp {
                     Ok(data) => {
                         self.custom_tap_packages = data.packages;
                         self.untrusted_taps = data.untrusted_taps;
+                        self.rebuild_discover_cache();
                         return self.prefetch_custom_tap_icons();
                     }
                     Err(e) => {
@@ -813,6 +833,7 @@ impl BrewLinuxApp {
                 } else if !self.search_query.is_empty() {
                     self.search_query.clear();
                     self.discover_limit = PAGE_SIZE;
+                    self.rebuild_discover_cache();
                 }
                 Task::none()
             }
@@ -1178,6 +1199,8 @@ mod tests {
             hide_deprecated: true,
             auto_refresh_catalog: true,
             discover_limit: PAGE_SIZE,
+            discover_cache: Vec::new(),
+            discover_counts: (0, 0, 0),
             selected_package: None,
             confirm_uninstall: None,
             uninstall_zap: false,
@@ -1535,9 +1558,16 @@ mod tests {
         assert_eq!(merged.upstream_url.as_deref(), Some("https://example.com/rg.tar.gz"));
         assert_eq!(merged.linux_arches, vec!["x86_64_linux", "arm64_linux"]);
 
-        assert!(app
-            .installed_map()
-            .contains_key(&("ripgrep".into(), PackageKind::Formula)));
+        assert!(app.installed_map().contains_key(&(
+            "homebrew/core".into(),
+            "ripgrep".into(),
+            PackageKind::Formula
+        )));
+        assert!(!app.installed_map().contains_key(&(
+            "owner/tools".into(),
+            "ripgrep".into(),
+            PackageKind::Formula
+        )));
 
         // Custom-tap package selected by full_name (as Discover does) still merges installed state
         let mut custom_inst = mk_pkg(
@@ -1558,6 +1588,11 @@ mod tests {
         app.selected_package = Some(("owner/tools/mytool".into(), PackageKind::Formula));
         let custom_merged = app.resolve_selected().expect("should resolve custom tap");
         assert_eq!(custom_merged.installed_version.as_deref(), Some("0.9.0"));
+        assert!(app.installed_map().contains_key(&(
+            "owner/tools".into(),
+            "mytool".into(),
+            PackageKind::Formula
+        )));
     }
 
     #[test]
@@ -1586,5 +1621,169 @@ mod tests {
 
         let _ = app.update(Message::UpdateCheckResult(Err("network down".into())));
         assert_eq!(app.update_status.as_deref(), Some("network down"));
+    }
+
+    #[test]
+    fn discover_cache_counts_and_sorting_respect_all_active_filters() {
+        let mut app = make_test_app();
+        app.arch_filter = LinuxArchFilter::AllLinux;
+        app.hide_deprecated = true;
+        app.kind_filter = KindFilter::All;
+
+        let mut x86_cask = mk_pkg("zed", "zed", PackageKind::Cask, "homebrew/cask");
+        x86_cask.linux_arches = vec!["x86_64_linux".into()];
+
+        let mut arm_cask = mk_pkg("armapp", "armapp", PackageKind::Cask, "homebrew/cask");
+        arm_cask.linux_arches = vec!["arm64_linux".into()];
+
+        let mut dep_formula = mk_pkg("oldtool", "oldtool", PackageKind::Formula, "homebrew/core");
+        dep_formula.deprecated = true;
+        dep_formula.linux_arches = vec!["x86_64_linux".into()];
+
+        let mut x86_formula = mk_pkg("ripgrep", "ripgrep", PackageKind::Formula, "homebrew/core");
+        x86_formula.linux_arches = vec!["x86_64_linux".into()];
+
+        let cat = LinuxCatalog {
+            packages: vec![x86_cask, arm_cask, dep_formula, x86_formula],
+            total_upstream_formulae: 2,
+            total_upstream_casks: 2,
+            linux_formula_count: 2,
+            linux_cask_count: 2,
+            as_of: chrono::Utc::now().to_rfc3339(),
+            source_label: "test".into(),
+        };
+
+        let _ = app.update(Message::CatalogLoaded(Ok(cat)));
+        // hide_deprecated=true excludes oldtool
+        assert_eq!(app.discover_counts, (3, 1, 2));
+        assert_eq!(app.discover_cache.len(), 3);
+
+        // Switching to x86_64 excludes armapp
+        app.arch_filter = LinuxArchFilter::X86_64;
+        app.rebuild_discover_cache();
+        assert_eq!(app.discover_counts, (2, 1, 1));
+        assert_eq!(app.discover_cache.len(), 2);
+
+        // Showing deprecated brings oldtool back
+        app.hide_deprecated = false;
+        app.rebuild_discover_cache();
+        assert_eq!(app.discover_counts, (3, 2, 1));
+
+        // Searching narrows both counts and cached results
+        let _ = app.update(Message::SearchChanged("rip".into()));
+        assert_eq!(app.discover_counts, (1, 1, 0));
+        assert_eq!(app.discover_cache.len(), 1);
+
+        // Kind filter changes cached list while tab counts still show per-kind totals
+        let _ = app.update(Message::KindFilterChanged(KindFilter::Casks));
+        assert_eq!(app.discover_counts, (1, 1, 0));
+        assert!(app.discover_cache.is_empty());
+
+        // Escape clears search and rebuilds cache
+        let _ = app.update(Message::EscapePressed);
+        assert!(app.search_query.is_empty());
+        assert_eq!(app.discover_counts, (3, 2, 1));
+        assert_eq!(app.discover_cache.len(), 1);
+    }
+
+    #[test]
+    fn data_loading_and_icon_messages_update_app_state() {
+        let mut app = make_test_app();
+        app.catalog_loading = true;
+        app.installed_loading = true;
+
+        // CatalogLoaded error
+        let _ = app.update(Message::CatalogLoaded(Err("bad gzip".into())));
+        assert!(!app.catalog_loading);
+        assert_eq!(app.catalog_error.as_deref(), Some("bad gzip"));
+
+        // CatalogRefreshed success & error
+        let cat = LinuxCatalog {
+            packages: vec![mk_pkg("vlc", "vlc", PackageKind::Cask, "homebrew/cask")],
+            total_upstream_formulae: 0,
+            total_upstream_casks: 1,
+            linux_formula_count: 0,
+            linux_cask_count: 1,
+            as_of: chrono::Utc::now().to_rfc3339(),
+            source_label: "User Refreshed".into(),
+        };
+        let _ = app.update(Message::CatalogRefreshed(Ok(cat.clone())));
+        assert!(app.catalog_error.is_none());
+        assert!(app.status_banner.as_deref().unwrap().contains("refreshed"));
+        assert_eq!(app.discover_counts, (1, 0, 1));
+
+        let _ = app.update(Message::CatalogRefreshed(Err("offline".into())));
+        assert_eq!(app.catalog_error.as_deref(), Some("offline"));
+        assert!(app.status_banner.as_deref().unwrap().contains("offline"));
+
+        // CatalogAutoRefreshed
+        let _ = app.update(Message::CatalogAutoRefreshed(Ok(cat)));
+        assert_eq!(app.status_banner.as_deref(), Some("Catalog auto-refreshed"));
+
+        // InstalledLoaded success & error
+        let _ = app.update(Message::InstalledLoaded(Ok(vec![mk_pkg(
+            "git",
+            "git",
+            PackageKind::Formula,
+            "homebrew/core",
+        )])));
+        assert!(!app.installed_loading);
+        assert!(app.installed_error.is_none());
+        assert_eq!(app.installed.len(), 1);
+
+        let _ = app.update(Message::InstalledLoaded(Err("brew failed".into())));
+        assert_eq!(app.installed_error.as_deref(), Some("brew failed"));
+
+        // TapsLoaded & CustomTapPackagesLoaded
+        let _ = app.update(Message::TapsLoaded(Ok(vec!["owner/tools".into()])));
+        assert_eq!(app.taps, vec!["owner/tools"]);
+
+        let mut untrusted = HashSet::new();
+        untrusted.insert("owner/tools".to_string());
+        let _ = app.update(Message::CustomTapPackagesLoaded(Ok(CustomTapResult {
+            packages: vec![mk_pkg(
+                "mycask",
+                "owner/tools/mycask",
+                PackageKind::Cask,
+                "owner/tools",
+            )],
+            untrusted_taps: untrusted,
+        })));
+        assert!(app.untrusted_taps.contains("owner/tools"));
+        assert_eq!(app.discover_counts, (2, 0, 2));
+
+        let _ = app.update(Message::CustomTapPackagesLoaded(Err("tap error".into())));
+        assert!(app.status_banner.as_deref().unwrap().contains("tap error"));
+
+        // CleanupPreviewLoaded
+        let _ = app.update(Message::CleanupPreviewLoaded(Ok("12MB".into())));
+        assert_eq!(app.cleanup_preview.as_deref(), Some("12MB"));
+        let _ = app.update(Message::CleanupPreviewLoaded(Err("err".into())));
+        assert_eq!(app.cleanup_preview.as_deref(), Some("err"));
+
+        // IconFetched & IconsPreloaded
+        let icon = DecodedIcon {
+            name: "vlc".into(),
+            kind: PackageKind::Cask,
+            width: 1,
+            height: 1,
+            rgba: vec![255, 0, 0, 255],
+        };
+        app.icon_inflight.insert(("vlc".into(), PackageKind::Cask));
+        let _ = app.update(Message::IconFetched(Ok(icon)));
+        assert!(!app.icon_inflight.contains(&("vlc".into(), PackageKind::Cask)));
+        assert!(app.icon_cache.contains_key(&("vlc".into(), PackageKind::Cask)));
+
+        let preloaded = DecodedIcon {
+            name: "git".into(),
+            kind: PackageKind::Formula,
+            width: 1,
+            height: 1,
+            rgba: vec![0, 255, 0, 255],
+        };
+        let _ = app.update(Message::IconsPreloaded(vec![preloaded]));
+        assert!(app
+            .icon_cache
+            .contains_key(&("git".into(), PackageKind::Formula)));
     }
 }

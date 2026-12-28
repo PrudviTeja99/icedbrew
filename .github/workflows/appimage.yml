@@ -65,6 +65,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo dependencies
         uses: actions/cache@v4
@@ -92,6 +94,11 @@ jobs:
             libfontconfig1-dev \
             libgl1-mesa-dev \
             file
+
+      - name: Run tests and clippy
+        run: |
+          cargo test
+          cargo clippy --all-targets
 
       - name: Build release binary
         run: cargo build --release

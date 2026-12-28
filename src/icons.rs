@@ -162,6 +162,16 @@ pub async fn fetch_and_cache_icon(
     homepage: Option<String>,
 ) -> Result<DecodedIcon, String> {
     let cache_path = cached_icon_path(&name, kind);
+    let candidates = build_candidate_urls(&name, kind, homepage.as_deref());
+    fetch_and_cache_icon_with_candidates(name, kind, cache_path, candidates).await
+}
+
+async fn fetch_and_cache_icon_with_candidates(
+    name: String,
+    kind: PackageKind,
+    cache_path: Option<PathBuf>,
+    candidates: Vec<String>,
+) -> Result<DecodedIcon, String> {
     if let Some(path) = &cache_path {
         if let Ok(bytes) = std::fs::read(path) {
             if let Some((width, height, rgba, _)) = decode_and_resize(&bytes) {
@@ -180,7 +190,6 @@ pub async fn fetch_and_cache_icon(
         }
     }
 
-    let candidates = build_candidate_urls(&name, kind, homepage.as_deref());
     if candidates.is_empty() {
         return Err("No candidate icon URLs".to_string());
     }
@@ -385,6 +394,88 @@ mod tests {
 
         std::fs::write(miss_marker_path(&icon_path), b"").expect("write miss marker");
         assert!(is_recent_miss(&icon_path));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn spawn_icon_server(status: &str, body: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        format!("http://{addr}/icon.png")
+    }
+
+    #[test]
+    fn fetch_and_cache_icon_handles_cache_hit_corrupt_recovery_fallback_and_miss() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let dir = std::env::temp_dir().join(format!("icedbrew_icon_fetch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cache_path = dir.join("cask_demo.png");
+
+        // Pre-populate corrupt cache, then succeed via second candidate URL
+        std::fs::write(&cache_path, b"corrupt-png").expect("write corrupt");
+        let valid_png = make_png(32, 32);
+        let url_404 = spawn_icon_server("404 Not Found", b"nope".to_vec());
+        let url_ok = spawn_icon_server("200 OK", valid_png.clone());
+        let icon = rt
+            .block_on(fetch_and_cache_icon_with_candidates(
+                "demo".into(),
+                PackageKind::Cask,
+                Some(cache_path.clone()),
+                vec![url_404, url_ok],
+            ))
+            .expect("fallback URL should succeed");
+        assert_eq!((icon.width, icon.height), (32, 32));
+        assert!(cache_path.is_file());
+
+        // Subsequent call serves directly from cache without any URLs
+        let cached = rt
+            .block_on(fetch_and_cache_icon_with_candidates(
+                "demo".into(),
+                PackageKind::Cask,
+                Some(cache_path.clone()),
+                vec![],
+            ))
+            .expect("cached icon should load");
+        assert_eq!((cached.width, cached.height), (32, 32));
+
+        // Failed fetch writes miss marker and next call returns cached miss
+        let miss_path = dir.join("cask_missing.png");
+        let miss_url = spawn_icon_server("404 Not Found", b"nope".to_vec());
+        assert!(rt
+            .block_on(fetch_and_cache_icon_with_candidates(
+                "missing".into(),
+                PackageKind::Cask,
+                Some(miss_path.clone()),
+                vec![miss_url],
+            ))
+            .is_err());
+        assert!(miss_marker_path(&miss_path).is_file());
+        let err = rt
+            .block_on(fetch_and_cache_icon_with_candidates(
+                "missing".into(),
+                PackageKind::Cask,
+                Some(miss_path),
+                vec!["http://127.0.0.1:1/unused.png".into()],
+            ))
+            .expect_err("recent miss should short-circuit");
+        assert_eq!(err, "Cached miss");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

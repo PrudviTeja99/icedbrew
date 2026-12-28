@@ -94,27 +94,15 @@ impl BrewLinuxApp {
         let Some(cat) = &self.catalog else {
             return Task::none();
         };
-        let q = self.search_query.trim();
-        let mut scored: Vec<(u8, &Package)> = self
-            .custom_tap_packages
+        let candidates: Vec<(String, PackageKind, Option<String>)> = self
+            .discover_cache
             .iter()
-            .chain(cat.packages.iter())
-            .filter(|p| self.tap_filter.as_deref().is_none_or(|t| p.tap == t))
-            .filter(|p| self.kind_filter.matches(p.kind))
-            .filter(|p| self.arch_filter.matches(&p.linux_arches))
-            .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
-            .filter_map(|p| crate::types::search_score(p, q).map(|s| (s, p)))
-            .collect();
-        scored.sort_by(|(sa, a), (sb, b)| {
-            sa.cmp(sb)
-                .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.tap.cmp(&b.tap))
-        });
-        let candidates: Vec<(String, PackageKind, Option<String>)> = scored
-            .into_iter()
+            .filter_map(|entry| match entry {
+                super::DiscoverEntry::CustomTap(i) => self.custom_tap_packages.get(*i),
+                super::DiscoverEntry::Catalog(i) => cat.packages.get(*i),
+            })
             .take(36)
-            .map(|(_, pkg)| (pkg.name.clone(), pkg.kind, pkg.homepage.clone()))
+            .map(|pkg| (pkg.name.clone(), pkg.kind, pkg.homepage.clone()))
             .collect();
         let mut tasks = Vec::new();
         for (name, kind, hp) in candidates {
@@ -126,6 +114,70 @@ impl BrewLinuxApp {
             }
         }
         Task::batch(tasks)
+    }
+
+    pub(super) fn rebuild_discover_cache(&mut self) {
+        let Some(cat) = &self.catalog else {
+            self.discover_cache.clear();
+            self.discover_counts = (0, 0, 0);
+            return;
+        };
+        let active_tap = self.tap_filter.as_deref();
+        let q = self.search_query.trim();
+
+        let mut f_cnt = 0usize;
+        let mut c_cnt = 0usize;
+        let mut scored: Vec<(u8, String, String, &str, super::DiscoverEntry)> = Vec::new();
+
+        let all_iter = self
+            .custom_tap_packages
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (super::DiscoverEntry::CustomTap(i), p))
+            .chain(
+                cat.packages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (super::DiscoverEntry::Catalog(i), p)),
+            );
+
+        for (entry, pkg) in all_iter {
+            if !active_tap.is_none_or(|t| pkg.tap == t) {
+                continue;
+            }
+            if !self.arch_filter.matches(&pkg.linux_arches) {
+                continue;
+            }
+            if self.hide_deprecated && (pkg.deprecated || pkg.disabled) {
+                continue;
+            }
+            let Some(score) = crate::types::search_score(pkg, q) else {
+                continue;
+            };
+            match pkg.kind {
+                PackageKind::Formula => f_cnt += 1,
+                PackageKind::Cask => c_cnt += 1,
+            }
+            if self.kind_filter.matches(pkg.kind) {
+                scored.push((
+                    score,
+                    pkg.display_name.to_lowercase(),
+                    pkg.name.to_lowercase(),
+                    pkg.tap.as_str(),
+                    entry,
+                ));
+            }
+        }
+
+        scored.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(b.3))
+        });
+
+        self.discover_counts = (f_cnt + c_cnt, f_cnt, c_cnt);
+        self.discover_cache = scored.into_iter().map(|(_, _, _, _, e)| e).collect();
     }
 
     pub(super) fn prefetch_custom_tap_icons(&mut self) -> Task<Message> {
@@ -283,10 +335,10 @@ impl BrewLinuxApp {
         .discard()
     }
 
-    pub(super) fn installed_map(&self) -> HashMap<(String, PackageKind), &Package> {
+    pub(super) fn installed_map(&self) -> HashMap<(String, String, PackageKind), &Package> {
         let mut map = HashMap::new();
         for pkg in &self.installed {
-            map.insert((pkg.name.clone(), pkg.kind), pkg);
+            map.insert((pkg.tap.clone(), pkg.name.clone(), pkg.kind), pkg);
         }
         map
     }

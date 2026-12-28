@@ -13,7 +13,11 @@ impl BrewLinuxApp {
     pub(super) fn view_sidebar(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
-        let outdated_count = self.installed.iter().filter(|p| p.outdated).count();
+        let outdated_count = self
+            .installed
+            .iter()
+            .filter(|p| p.outdated && !p.pinned)
+            .count();
         let running_count = self.jobs.iter().filter(|j| j.running).count();
 
         let brand = row![

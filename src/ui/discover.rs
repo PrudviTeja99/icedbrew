@@ -6,34 +6,16 @@ use iced::widget::{
 };
 use iced::{Alignment, Element, Length, Padding};
 
-use crate::types::{search_score, KindFilter, LinuxArchFilter, Package, PackageKind};
+use crate::types::{KindFilter, LinuxArchFilter, Package};
 
-use super::{theme, BrewLinuxApp, Message, SEARCH_INPUT_ID};
+use super::{theme, BrewLinuxApp, DiscoverEntry, Message, SEARCH_INPUT_ID};
 
 impl BrewLinuxApp {
     pub(super) fn view_discover(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
 
-        let active_tap = self.tap_filter.as_deref();
-        let (all_cnt, f_cnt, c_cnt) = if let Some(cat) = &self.catalog {
-            let mut f = 0usize;
-            let mut c_count = 0usize;
-            for p in self
-                .custom_tap_packages
-                .iter()
-                .chain(cat.packages.iter())
-                .filter(|p| active_tap.is_none_or(|t| p.tap == t))
-            {
-                match p.kind {
-                    PackageKind::Formula => f += 1,
-                    PackageKind::Cask => c_count += 1,
-                }
-            }
-            (f + c_count, f, c_count)
-        } else {
-            (0, 0, 0)
-        };
+        let (all_cnt, f_cnt, c_cnt) = self.discover_counts;
 
         let mut unique_taps: Vec<String> = self
             .taps
@@ -162,33 +144,13 @@ impl BrewLinuxApp {
             return header.into();
         };
 
-        let q = self.search_query.trim();
-        let installed_keys: HashSet<(String, PackageKind)> = self
+        let installed_keys: HashSet<(&str, &str, crate::types::PackageKind)> = self
             .installed
             .iter()
-            .map(|p| (p.name.clone(), p.kind))
+            .map(|p| (p.tap.as_str(), p.name.as_str(), p.kind))
             .collect();
 
-        let mut scored: Vec<(u8, &Package)> = self
-            .custom_tap_packages
-            .iter()
-            .chain(cat.packages.iter())
-            .filter(|p| active_tap.is_none_or(|t| p.tap == t))
-            .filter(|p| self.kind_filter.matches(p.kind))
-            .filter(|p| self.arch_filter.matches(&p.linux_arches))
-            .filter(|p| !self.hide_deprecated || (!p.deprecated && !p.disabled))
-            .filter_map(|p| search_score(p, q).map(|score| (score, p)))
-            .collect();
-
-        scored.sort_by(|(sa, a), (sb, b)| {
-            sa.cmp(sb)
-                .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.tap.cmp(&b.tap))
-        });
-        let filtered: Vec<&Package> = scored.into_iter().map(|(_, p)| p).collect();
-
-        let total_matches = filtered.len();
+        let total_matches = self.discover_cache.len();
         let custom_note = if self.custom_tap_packages.is_empty() {
             String::new()
         } else {
@@ -234,10 +196,18 @@ impl BrewLinuxApp {
             );
         }
 
-        let items: Vec<(&Package, bool)> = filtered
+        let items: Vec<(&Package, bool)> = self
+            .discover_cache
             .iter()
             .take(self.discover_limit)
-            .map(|pkg| (*pkg, installed_keys.contains(&(pkg.name.clone(), pkg.kind))))
+            .filter_map(|entry| match entry {
+                DiscoverEntry::CustomTap(i) => self.custom_tap_packages.get(*i),
+                DiscoverEntry::Catalog(i) => cat.packages.get(*i),
+            })
+            .map(|pkg| {
+                let is_inst = installed_keys.contains(&(pkg.tap.as_str(), pkg.name.as_str(), pkg.kind));
+                (pkg, is_inst)
+            })
             .collect();
         let mut list_col = self.view_package_collection(items);
 

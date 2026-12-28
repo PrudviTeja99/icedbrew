@@ -31,6 +31,10 @@ impl AppConfig {
         let Some(path) = config_path() else {
             return Self::default();
         };
+        Self::load_from(&path)
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
@@ -41,6 +45,10 @@ impl AppConfig {
         let Some(path) = config_path() else {
             return;
         };
+        self.save_to(&path);
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -130,5 +138,41 @@ mod tests {
         assert!(partial.hide_deprecated);
         assert!(partial.auto_refresh_catalog);
         assert!(partial.custom_brew_path.is_empty());
+    }
+
+    #[test]
+    fn save_to_and_load_from_round_trip_and_handle_missing_or_corrupt_files() {
+        let dir = std::env::temp_dir().join(format!("icedbrew_cfg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("nested").join("config.json");
+
+        // Missing file returns defaults
+        let missing = AppConfig::load_from(&path);
+        assert!(missing.dark_mode);
+        assert_eq!(missing.arch_filter, "auto");
+
+        // Save creates parent dirs and round-trips values
+        let cfg = AppConfig {
+            dark_mode: false,
+            arch_filter: "x86_64".to_string(),
+            hide_deprecated: false,
+            auto_refresh_catalog: false,
+            custom_brew_path: "/custom/brew".to_string(),
+        };
+        cfg.save_to(&path);
+        let loaded = AppConfig::load_from(&path);
+        assert!(!loaded.dark_mode);
+        assert_eq!(loaded.arch_filter, "x86_64");
+        assert!(!loaded.hide_deprecated);
+        assert!(!loaded.auto_refresh_catalog);
+        assert_eq!(loaded.custom_brew_path, "/custom/brew");
+
+        // Corrupt JSON falls back to defaults
+        std::fs::write(&path, b"{not json").expect("write corrupt config");
+        let fallback = AppConfig::load_from(&path);
+        assert!(fallback.dark_mode);
+        assert_eq!(fallback.arch_filter, "auto");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

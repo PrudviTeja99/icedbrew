@@ -34,8 +34,14 @@ impl BrewLinuxApp {
         pad: [u16; 2],
     ) -> Element<'a, Message> {
         let dark = self.dark_mode;
+        let c = theme::colors(dark);
         if let Some(action) = self.package_busy_action(pkg) {
             self.view_busy_badge(action, font_size, pad)
+        } else if pkg.pinned {
+            container(text("Pinned").size(font_size).color(c.text_muted))
+                .padding(pad)
+                .style(theme::badge_style(c.bg_card_hover))
+                .into()
         } else {
             button(text("Upgrade").size(font_size))
                 .style(theme::accent_button_style(dark))
@@ -63,7 +69,7 @@ impl BrewLinuxApp {
         }
 
         let mut actions = row![check_btn].spacing(10).align_y(Alignment::Center);
-        let has_outdated = self.installed.iter().any(|p| p.outdated);
+        let has_outdated = self.installed.iter().any(|p| p.outdated && !p.pinned);
         if has_outdated || self.is_upgrading_all() {
             actions = actions.push(self.view_upgrade_all_button([8, 14]));
         }
@@ -157,7 +163,9 @@ impl BrewLinuxApp {
         let is_selected = self
             .selected_package
             .as_ref()
-            .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
+            .map(|(n, k)| {
+                k == &pkg.kind && (n == &pkg.full_name || (!pkg.is_custom_tap() && n == &pkg.name))
+            })
             .unwrap_or(false);
 
         let (_, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
@@ -335,7 +343,9 @@ impl BrewLinuxApp {
         let is_selected = self
             .selected_package
             .as_ref()
-            .map(|(n, k)| n == &pkg.name && k == &pkg.kind)
+            .map(|(n, k)| {
+                k == &pkg.kind && (n == &pkg.full_name || (!pkg.is_custom_tap() && n == &pkg.name))
+            })
             .unwrap_or(false);
 
         let (_, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
@@ -478,7 +488,7 @@ impl BrewLinuxApp {
 
         let installed = self
             .installed_map()
-            .get(&(pkg.name.clone(), pkg.kind))
+            .get(&(pkg.tap.clone(), pkg.name.clone(), pkg.kind))
             .copied();
 
         let is_installed = installed.is_some();

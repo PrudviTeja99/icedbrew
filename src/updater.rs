@@ -66,6 +66,10 @@ pub fn appimage_writable_path() -> Option<PathBuf> {
 }
 
 pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
+    check_for_update_from(RELEASES_LATEST_URL).await
+}
+
+async fn check_for_update_from(url: &str) -> Result<Option<UpdateInfo>, String> {
     let client = reqwest::Client::builder()
         .user_agent(format!("icedbrew/{CURRENT_VERSION}"))
         .timeout(std::time::Duration::from_secs(15))
@@ -73,7 +77,7 @@ pub async fn check_for_update() -> Result<Option<UpdateInfo>, String> {
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
     let resp = client
-        .get(RELEASES_LATEST_URL)
+        .get(url)
         .send()
         .await
         .map_err(|e| format!("Update check failed: {e}"))?;
@@ -120,8 +124,22 @@ pub async fn download_and_replace_appimage(
 ) -> Result<(), String> {
     let parent = target_path
         .parent()
+        .filter(|p| !p.as_os_str().is_empty() || target_path.file_name().is_some())
         .ok_or_else(|| "Invalid AppImage path".to_string())?;
-    let tmp_path = parent.join(".icedbrew-update.tmp");
+    let write_dir = if parent.as_os_str().is_empty() {
+        std::path::Path::new(".")
+    } else {
+        parent
+    };
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = write_dir.join(format!(
+        ".icedbrew-update-{}-{nonce}.tmp",
+        std::process::id()
+    ));
 
     let client = reqwest::Client::builder()
         .user_agent(format!("icedbrew/{CURRENT_VERSION}"))
@@ -129,23 +147,45 @@ pub async fn download_and_replace_appimage(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    let bytes = client
+    let resp = client
         .get(&asset_url)
         .send()
         .await
         .map_err(|e| format!("Download failed: {e}"))?
         .error_for_status()
-        .map_err(|e| format!("Download HTTP error: {e}"))?
+        .map_err(|e| format!("Download HTTP error: {e}"))?;
+
+    let expected_len = resp.content_length();
+    let bytes = resp
         .bytes()
         .await
         .map_err(|e| format!("Failed reading download: {e}"))?;
 
-    std::fs::write(&tmp_path, &bytes).map_err(|e| format!("Write temp file failed: {e}"))?;
-    std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("chmod failed: {e}"))?;
+    if let Some(len) = expected_len {
+        if bytes.len() as u64 != len {
+            return Err(format!(
+                "Incomplete download: expected {len} bytes, got {}",
+                bytes.len()
+            ));
+        }
+    }
 
-    std::fs::rename(&tmp_path, &target_path)
-        .map_err(|e| format!("Replace AppImage failed: {e}"))?;
+    if bytes.len() < 4 || !bytes.starts_with(b"\x7fELF") {
+        return Err("Downloaded file is not a valid AppImage/ELF executable".to_string());
+    }
+
+    if let Err(e) = std::fs::write(&tmp_path, &bytes) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Write temp file failed: {e}"));
+    }
+    if let Err(e) = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755)) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("chmod failed: {e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, &target_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Replace AppImage failed: {e}"));
+    }
 
     Ok(())
 }
@@ -227,5 +267,107 @@ mod tests {
             ))
             .expect_err("empty target path has no parent directory");
         assert!(err.contains("Invalid AppImage path"));
+    }
+
+    fn spawn_single_response(status: &str, content_type: &str, body: Vec<u8>) -> String {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let status = status.to_string();
+        let content_type = content_type.to_string();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        format!("http://{addr}/")
+    }
+
+    #[test]
+    fn check_for_update_from_handles_newer_same_404_and_invalid_json() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "aarch64"
+        } else {
+            "x86_64"
+        };
+
+        let newer_json = format!(
+            r#"{{
+                "tag_name": "99.0.0",
+                "html_url": "https://example.com/releases/99.0.0",
+                "assets": [
+                    {{ "name": "icedbrew-99.0.0-other.AppImage", "browser_download_url": "https://example.com/other.AppImage" }},
+                    {{ "name": "icedbrew-99.0.0-{arch}.AppImage", "browser_download_url": "https://example.com/{arch}.AppImage" }}
+                ]
+            }}"#
+        );
+        let url = spawn_single_response("200 OK", "application/json", newer_json.into_bytes());
+        let info = rt
+            .block_on(check_for_update_from(&url))
+            .expect("ok")
+            .expect("should find update");
+        assert_eq!(info.version, "99.0.0");
+        assert_eq!(
+            info.asset_url.as_deref(),
+            Some(format!("https://example.com/{arch}.AppImage").as_str())
+        );
+
+        let same_json = format!(
+            r#"{{ "tag_name": "{CURRENT_VERSION}", "html_url": "https://example.com", "assets": [] }}"#
+        );
+        let url = spawn_single_response("200 OK", "application/json", same_json.into_bytes());
+        assert!(rt.block_on(check_for_update_from(&url)).unwrap().is_none());
+
+        let url = spawn_single_response("404 Not Found", "text/plain", b"none".to_vec());
+        assert!(rt.block_on(check_for_update_from(&url)).unwrap().is_none());
+
+        let url = spawn_single_response("200 OK", "application/json", b"not json".to_vec());
+        assert!(rt.block_on(check_for_update_from(&url)).is_err());
+    }
+
+    #[test]
+    fn download_and_replace_validates_elf_and_replaces_atomically() {
+        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let dir = std::env::temp_dir().join(format!("icedbrew_upd_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("icedbrew.AppImage");
+        std::fs::write(&target, b"original-binary").expect("write original");
+
+        // Non-ELF payload must be rejected without modifying target
+        let bad_url = spawn_single_response("200 OK", "application/octet-stream", b"<html>err</html>".to_vec());
+        let err = rt
+            .block_on(download_and_replace_appimage(bad_url, target.clone()))
+            .expect_err("non-ELF should fail");
+        assert!(err.contains("ELF"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-binary");
+
+        // HTTP 500 must fail without modifying target
+        let err_url = spawn_single_response("500 Internal Server Error", "text/plain", b"fail".to_vec());
+        assert!(rt
+            .block_on(download_and_replace_appimage(err_url, target.clone()))
+            .is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"original-binary");
+
+        // Valid ELF replaces target and sets executable permissions
+        let elf_bytes = b"\x7fELF-fake-appimage-payload".to_vec();
+        let ok_url = spawn_single_response("200 OK", "application/octet-stream", elf_bytes.clone());
+        rt.block_on(download_and_replace_appimage(ok_url, target.clone()))
+            .expect("valid ELF download should succeed");
+        assert_eq!(std::fs::read(&target).unwrap(), elf_bytes);
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

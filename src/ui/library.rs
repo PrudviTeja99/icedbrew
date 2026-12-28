@@ -173,16 +173,23 @@ impl BrewLinuxApp {
     pub(super) fn view_updates(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         let c = theme::colors(dark);
-        let outdated: Vec<&Package> = self.installed.iter().filter(|p| p.outdated).collect();
+        let mut outdated: Vec<&Package> = self.installed.iter().filter(|p| p.outdated).collect();
+        outdated.sort_by_key(|p| p.pinned);
+        let actionable_count = outdated.iter().filter(|p| !p.pinned).count();
+        let pinned_count = outdated.len() - actionable_count;
+
+        let subtitle = if pinned_count > 0 {
+            format!("Upgrade outdated terminal tools and graphical apps • {pinned_count} pinned")
+        } else {
+            "Upgrade outdated terminal tools and graphical apps".to_string()
+        };
 
         let header = row![
             column![
-                text(format!("Available Updates ({})", outdated.len()))
+                text(format!("Available Updates ({actionable_count})"))
                     .size(26)
                     .color(c.text_primary),
-                text("Upgrade outdated terminal tools and graphical apps")
-                    .size(12)
-                    .color(c.text_muted),
+                text(subtitle).size(12).color(c.text_muted),
             ]
             .spacing(3),
             horizontal_space(),
@@ -205,19 +212,27 @@ impl BrewLinuxApp {
             );
         } else {
             for pkg in outdated {
+                let version_color = if pkg.pinned { c.text_muted } else { c.warning };
+                let version_text = if pkg.pinned {
+                    format!(
+                        "{}  →  {} (pinned)",
+                        pkg.installed_version.as_deref().unwrap_or("?"),
+                        pkg.stable_version.as_deref().unwrap_or("latest")
+                    )
+                } else {
+                    format!(
+                        "{}  →  {}",
+                        pkg.installed_version.as_deref().unwrap_or("?"),
+                        pkg.stable_version.as_deref().unwrap_or("latest")
+                    )
+                };
                 list_col = list_col.push(
                     container(
                         row![
                             self.view_package_icon(pkg, 34.0, 14.0),
                             column![
                                 text(&pkg.display_name).size(15).color(c.text_primary),
-                                text(format!(
-                                    "{}  →  {}",
-                                    pkg.installed_version.as_deref().unwrap_or("?"),
-                                    pkg.stable_version.as_deref().unwrap_or("latest")
-                                ))
-                                .size(12)
-                                .color(c.warning),
+                                text(version_text).size(12).color(version_color),
                             ]
                             .spacing(4)
                             .width(Length::Fill),

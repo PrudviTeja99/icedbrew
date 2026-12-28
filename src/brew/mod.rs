@@ -208,9 +208,16 @@ fn parse_installed_json(bytes: &[u8]) -> Result<Vec<Package>, String> {
 
     for c in parsed.casks {
         let display_name = c.name.first().cloned().unwrap_or_else(|| c.token.clone());
+        let full_name = c.full_token.unwrap_or_else(|| {
+            if c.tap != "homebrew/cask" {
+                format!("{}/{}", c.tap, c.token)
+            } else {
+                c.token.clone()
+            }
+        });
         packages.push(Package {
-            name: c.token.clone(),
-            full_name: c.token,
+            name: c.token,
+            full_name,
             display_name,
             kind: PackageKind::Cask,
             installed_version: c.installed,
@@ -797,6 +804,7 @@ struct FormulaInstalledEntry {
 #[derive(Deserialize)]
 struct InstalledCask {
     token: String,
+    full_token: Option<String>,
     #[serde(default)]
     name: Vec<String>,
     desc: Option<String>,
@@ -883,6 +891,7 @@ mod tests {
         let cask = pkgs.iter().find(|p| p.name == "podman-desktop").unwrap();
         assert!(cask.installed_on_request);
         assert!(!cask.installed_as_dependency);
+        assert_eq!(cask.full_name, "prudviteja99/tools/podman-desktop");
     }
 
     use std::os::unix::fs::PermissionsExt;

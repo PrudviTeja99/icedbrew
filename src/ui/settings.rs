@@ -137,7 +137,7 @@ impl BrewLinuxApp {
                             .size(14)
                             .color(c.text_primary),
                         row![
-                            text_input("user/repo (e.g. homebrew/cask-fonts)", &self.tap_input)
+                            text_input("user/repo (e.g. PrudviTeja99/tools)", &self.tap_input)
                                 .on_input(Message::TapInputChanged)
                                 .style(theme::text_input_style(dark))
                                 .padding(8)
