@@ -64,6 +64,13 @@ impl std::fmt::Display for LibraryScope {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryStatusFilter {
+    All,
+    Outdated,
+    Pinned,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     CatalogLoaded(Result<LinuxCatalog, String>),
@@ -79,6 +86,7 @@ pub enum Message {
     LibrarySearchChanged(String),
     LibraryKindFilterChanged(KindFilter),
     LibraryScopeChanged(LibraryScope),
+    LibraryStatusFilterChanged(LibraryStatusFilter),
     ViewModeChanged(ViewMode),
     ToggleHideDeprecated(bool),
     ToggleAutoRefreshCatalog(bool),
@@ -86,6 +94,14 @@ pub enum Message {
     ShowMoreDiscover,
     SelectPackage(String, PackageKind),
     CloseDetail,
+    ToggleSelectMode,
+    ToggleBatchSelect(String, PackageKind),
+    ClearBatchSelection,
+    RequestBatchRemove,
+    CancelBatchRemove,
+    ToggleBatchRemoveZap(bool),
+    ConfirmBatchRemove,
+    BatchInstallSelected,
     InstallPackage(String, PackageKind),
     ReinstallPackage(String, PackageKind),
     RequestUninstall(String, PackageKind),
@@ -157,6 +173,7 @@ pub struct BrewLinuxApp {
     library_search_query: String,
     library_kind_filter: KindFilter,
     library_scope: LibraryScope,
+    library_status_filter: LibraryStatusFilter,
     view_mode: ViewMode,
     hide_deprecated: bool,
     auto_refresh_catalog: bool,
@@ -164,6 +181,10 @@ pub struct BrewLinuxApp {
     discover_cache: Vec<DiscoverEntry>,
     discover_counts: (usize, usize, usize),
     selected_package: Option<(String, PackageKind)>,
+    select_mode: bool,
+    batch_selected: HashSet<(String, PackageKind)>,
+    confirm_batch_remove: bool,
+    batch_remove_zap: bool,
     confirm_uninstall: Option<(String, PackageKind)>,
     uninstall_zap: bool,
     jobs: Vec<JobOutput>,
@@ -211,13 +232,18 @@ impl BrewLinuxApp {
             library_search_query: String::new(),
             library_kind_filter: KindFilter::Casks,
             library_scope: LibraryScope::All,
-            view_mode: ViewMode::List,
+            library_status_filter: LibraryStatusFilter::All,
+            view_mode: ViewMode::Grid,
             hide_deprecated: cfg.hide_deprecated,
             auto_refresh_catalog: cfg.auto_refresh_catalog,
             discover_limit: PAGE_SIZE,
             discover_cache: Vec::new(),
             discover_counts: (0, 0, 0),
             selected_package: None,
+            select_mode: false,
+            batch_selected: HashSet::new(),
+            confirm_batch_remove: false,
+            batch_remove_zap: false,
             confirm_uninstall: None,
             uninstall_zap: false,
             jobs: Vec::new(),
@@ -408,6 +434,7 @@ impl BrewLinuxApp {
             }
             Message::SelectTab(tab) => {
                 self.tab = tab;
+                self.confirm_batch_remove = false;
                 if tab == SidebarTab::Discover {
                     return self.prefetch_visible_discover_icons();
                 } else if tab == SidebarTab::Library {
@@ -456,6 +483,10 @@ impl BrewLinuxApp {
                 self.library_scope = scope;
                 Task::none()
             }
+            Message::LibraryStatusFilterChanged(sf) => {
+                self.library_status_filter = sf;
+                Task::none()
+            }
             Message::ViewModeChanged(vm) => {
                 self.view_mode = vm;
                 Task::none()
@@ -492,6 +523,118 @@ impl BrewLinuxApp {
                 self.confirm_uninstall = None;
                 self.uninstall_zap = false;
                 Task::none()
+            }
+            Message::ToggleSelectMode => {
+                self.select_mode = !self.select_mode;
+                self.confirm_batch_remove = false;
+                self.batch_remove_zap = false;
+                if !self.select_mode {
+                    self.batch_selected.clear();
+                }
+                Task::none()
+            }
+            Message::ToggleBatchSelect(target, kind) => {
+                let key = (target, kind);
+                if !self.batch_selected.remove(&key) {
+                    self.batch_selected.insert(key);
+                }
+                self.confirm_batch_remove = false;
+                Task::none()
+            }
+            Message::ClearBatchSelection => {
+                self.batch_selected.clear();
+                self.confirm_batch_remove = false;
+                self.batch_remove_zap = false;
+                Task::none()
+            }
+            Message::RequestBatchRemove => {
+                if self.batch_remove_targets().is_empty() {
+                    return Task::none();
+                }
+                self.confirm_batch_remove = true;
+                self.batch_remove_zap = false;
+                Task::none()
+            }
+            Message::CancelBatchRemove => {
+                self.confirm_batch_remove = false;
+                self.batch_remove_zap = false;
+                Task::none()
+            }
+            Message::ToggleBatchRemoveZap(v) => {
+                self.batch_remove_zap = v;
+                Task::none()
+            }
+            Message::ConfirmBatchRemove => {
+                let zap = self.batch_remove_zap;
+                self.confirm_batch_remove = false;
+                self.batch_remove_zap = false;
+                let (mut formulae, mut casks) = (Vec::new(), Vec::new());
+                for (target, kind) in self.batch_remove_targets() {
+                    if self.is_target_busy(&target, kind) {
+                        continue;
+                    }
+                    self.batch_selected.remove(&(target.clone(), kind));
+                    match kind {
+                        PackageKind::Formula => formulae.push(target),
+                        PackageKind::Cask => casks.push(target),
+                    }
+                }
+                formulae.sort();
+                casks.sort();
+                let mut cmds = Vec::new();
+                if !formulae.is_empty() {
+                    let mut args = vec!["uninstall".to_string(), "--formula".to_string()];
+                    args.extend(formulae);
+                    cmds.push(args);
+                }
+                if !casks.is_empty() {
+                    let mut args = vec!["uninstall".to_string(), "--cask".to_string()];
+                    if zap {
+                        args.push("--zap".to_string());
+                    }
+                    args.extend(casks);
+                    cmds.push(args);
+                }
+                if cmds.is_empty() {
+                    return Task::none();
+                }
+                if self.batch_selected.is_empty() {
+                    self.select_mode = false;
+                }
+                self.spawn_brew_sequence(cmds)
+            }
+            Message::BatchInstallSelected => {
+                let (mut formulae, mut casks) = (Vec::new(), Vec::new());
+                for (target, kind) in self.batch_install_targets() {
+                    if self.is_target_busy(&target, kind) {
+                        continue;
+                    }
+                    self.batch_selected.remove(&(target.clone(), kind));
+                    match kind {
+                        PackageKind::Formula => formulae.push(target),
+                        PackageKind::Cask => casks.push(target),
+                    }
+                }
+                formulae.sort();
+                casks.sort();
+                let mut cmds = Vec::new();
+                if !formulae.is_empty() {
+                    let mut args = vec!["install".to_string(), "--formula".to_string()];
+                    args.extend(formulae);
+                    cmds.push(args);
+                }
+                if !casks.is_empty() {
+                    let mut args = vec!["install".to_string(), "--cask".to_string()];
+                    args.extend(casks);
+                    cmds.push(args);
+                }
+                if cmds.is_empty() {
+                    return Task::none();
+                }
+                if self.batch_selected.is_empty() {
+                    self.select_mode = false;
+                }
+                self.spawn_brew_sequence(cmds)
             }
             Message::InstallPackage(name, kind) => {
                 if self.is_target_busy(&name, kind) {
@@ -868,6 +1011,12 @@ impl BrewLinuxApp {
                     self.selected_package = None;
                     self.confirm_uninstall = None;
                     self.uninstall_zap = false;
+                } else if self.confirm_batch_remove {
+                    self.confirm_batch_remove = false;
+                    self.batch_remove_zap = false;
+                } else if self.select_mode || !self.batch_selected.is_empty() {
+                    self.select_mode = false;
+                    self.batch_selected.clear();
                 } else if self.tab == SidebarTab::Library && !self.library_search_query.is_empty()
                 {
                     self.library_search_query.clear();
@@ -1011,14 +1160,17 @@ fn match_single_command(
     let cmd = *parts.get(1)?;
     let flag = kind.brew_flag();
     match cmd {
-        "install" => match parts.as_slice() {
-            ["brew", "install", f, target]
-                if *f == flag && target_matches(target, name, full_name) =>
-            {
-                Some(PackageJobAction::Installing)
+        "install" => {
+            if parts.get(2).copied() != Some(flag) {
+                return None;
             }
-            _ => None,
-        },
+            let mut targets = parts[3..].iter().copied().filter(|a| !a.starts_with('-'));
+            if targets.any(|t| target_matches(t, name, full_name)) {
+                Some(PackageJobAction::Installing)
+            } else {
+                None
+            }
+        }
         "reinstall" => match parts.as_slice() {
             ["brew", "reinstall", f, target]
                 if *f == flag && target_matches(target, name, full_name) =>
@@ -1027,19 +1179,17 @@ fn match_single_command(
             }
             _ => None,
         },
-        "uninstall" => match parts.as_slice() {
-            ["brew", "uninstall", f, target]
-                if *f == flag && target_matches(target, name, full_name) =>
-            {
-                Some(PackageJobAction::Uninstalling)
+        "uninstall" => {
+            if parts.get(2).copied() != Some(flag) {
+                return None;
             }
-            ["brew", "uninstall", f, "--zap", target]
-                if *f == flag && target_matches(target, name, full_name) =>
-            {
+            let mut targets = parts[3..].iter().copied().filter(|a| !a.starts_with('-'));
+            if targets.any(|t| target_matches(t, name, full_name)) {
                 Some(PackageJobAction::Uninstalling)
+            } else {
+                None
             }
-            _ => None,
-        },
+        }
         "pin" | "unpin" => match parts.as_slice() {
             ["brew", "pin" | "unpin", f, target]
                 if *f == flag && target_matches(target, name, full_name) =>
@@ -1238,13 +1388,18 @@ mod tests {
             library_search_query: String::new(),
             library_kind_filter: KindFilter::Casks,
             library_scope: LibraryScope::All,
-            view_mode: ViewMode::List,
+            library_status_filter: LibraryStatusFilter::All,
+            view_mode: ViewMode::Grid,
             hide_deprecated: true,
             auto_refresh_catalog: true,
             discover_limit: PAGE_SIZE,
             discover_cache: Vec::new(),
             discover_counts: (0, 0, 0),
             selected_package: None,
+            select_mode: false,
+            batch_selected: HashSet::new(),
+            confirm_batch_remove: false,
+            batch_remove_zap: false,
             confirm_uninstall: None,
             uninstall_zap: false,
             jobs: Vec::new(),
@@ -1878,5 +2033,79 @@ mod tests {
         let rev = app.reverse_dependencies(&lib);
         let names: Vec<&str> = rev.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(names, vec!["alpha", "zeta"]);
+    }
+
+    #[test]
+    fn batch_selection_remove_install_and_escape_flow() {
+        let mut app = make_test_app();
+        let git = mk_pkg("git", "git", PackageKind::Formula, "homebrew/core");
+        let firefox = mk_pkg("firefox", "firefox", PackageKind::Cask, "homebrew/cask");
+        app.installed = vec![git, firefox];
+
+        let _ = app.update(Message::ToggleSelectMode);
+        assert!(app.select_mode);
+
+        // Select two installed packages + one uninstalled package
+        let _ = app.update(Message::ToggleBatchSelect("git".into(), PackageKind::Formula));
+        let _ = app.update(Message::ToggleBatchSelect("firefox".into(), PackageKind::Cask));
+        let _ = app.update(Message::ToggleBatchSelect("ripgrep".into(), PackageKind::Formula));
+        assert_eq!(app.batch_selected.len(), 3);
+        assert_eq!(app.batch_remove_targets().len(), 2);
+        assert_eq!(app.batch_install_targets().len(), 1);
+
+        // Request remove -> toggle zap -> escape cancels confirmation first
+        let _ = app.update(Message::RequestBatchRemove);
+        assert!(app.confirm_batch_remove);
+        let _ = app.update(Message::ToggleBatchRemoveZap(true));
+        assert!(app.batch_remove_zap);
+        let _ = app.update(Message::EscapePressed);
+        assert!(!app.confirm_batch_remove);
+        assert!(!app.batch_remove_zap);
+        assert!(app.select_mode);
+        assert_eq!(app.batch_selected.len(), 3);
+
+        // Confirm batch remove runs grouped uninstall commands with --zap on casks
+        let _ = app.update(Message::RequestBatchRemove);
+        let _ = app.update(Message::ToggleBatchRemoveZap(true));
+        let _ = app.update(Message::ConfirmBatchRemove);
+        assert_eq!(
+            app.jobs[0].command,
+            "brew uninstall --formula git && brew uninstall --cask --zap firefox"
+        );
+        assert_eq!(app.batch_selected.len(), 1); // ripgrep remains
+
+        // Multi-target job matcher matches both installed targets while running
+        assert_eq!(
+            match_target_job(&app.jobs[0], "git", "git", PackageKind::Formula, false),
+            Some(PackageJobAction::Uninstalling)
+        );
+        assert_eq!(
+            match_target_job(&app.jobs[0], "firefox", "firefox", PackageKind::Cask, false),
+            Some(PackageJobAction::Uninstalling)
+        );
+
+        // Batch install runs install for remaining uninstalled selection and exits select mode
+        let _ = app.update(Message::BatchInstallSelected);
+        assert_eq!(app.jobs[0].command, "brew install --formula ripgrep");
+        assert!(app.batch_selected.is_empty());
+        assert!(!app.select_mode);
+
+        // ToggleSelectMode off clears selection
+        let _ = app.update(Message::ToggleSelectMode);
+        let _ = app.update(Message::ToggleBatchSelect("git".into(), PackageKind::Formula));
+        let _ = app.update(Message::ToggleSelectMode);
+        assert!(!app.select_mode);
+        assert!(app.batch_selected.is_empty());
+
+        // Multi-target install matcher
+        let multi_inst = fake_job("brew install --formula fd jq ripgrep", true);
+        assert_eq!(
+            match_target_job(&multi_inst, "jq", "jq", PackageKind::Formula, false),
+            Some(PackageJobAction::Installing)
+        );
+        assert_eq!(
+            match_target_job(&multi_inst, "bat", "bat", PackageKind::Formula, false),
+            None
+        );
     }
 }

@@ -66,11 +66,18 @@ impl BrewLinuxApp {
                 ]
                 .spacing(3),
                 horizontal_space(),
-                button(text("Refresh Catalog").size(13))
-                    .style(theme::secondary_button_style(dark))
-                    .padding([8, 14])
-                    .on_press(Message::RefreshCatalog),
+                row![
+                    self.view_select_mode_button(),
+                    self.view_mode_toggle(),
+                    button(text("Refresh Catalog").size(12))
+                        .style(theme::pill_tab_style(dark, false))
+                        .padding([6, 14])
+                        .on_press(Message::RefreshCatalog),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
             ]
+            .spacing(12)
             .align_y(Alignment::Center),
             {
                 let mut search_row = row![
@@ -123,7 +130,6 @@ impl BrewLinuxApp {
                 checkbox("Hide deprecated/disabled", self.hide_deprecated)
                     .style(theme::checkbox_style(dark))
                     .on_toggle(Message::ToggleHideDeprecated),
-                self.view_mode_toggle(),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -223,10 +229,10 @@ impl BrewLinuxApp {
             );
         }
 
-        column![
+        let mut root = column![
             header,
             scrollable(list_col.padding(Padding {
-                top: 0.0,
+                top: 2.0,
                 right: 12.0,
                 bottom: 8.0,
                 left: 0.0,
@@ -235,7 +241,12 @@ impl BrewLinuxApp {
             .style(theme::scrollbar_style(dark))
             .height(Length::Fill)
         ]
-        .spacing(12)
-        .into()
+        .spacing(12);
+
+        if let Some(bar) = self.view_selection_bar() {
+            root = root.push(bar);
+        }
+
+        root.into()
     }
 }

@@ -152,6 +152,134 @@ impl BrewLinuxApp {
         .into()
     }
 
+    fn source_badge_label(pkg: &Package) -> &str {
+        match pkg.tap.as_str() {
+            "homebrew/core" => "core",
+            "homebrew/cask" => "cask",
+            other => other,
+        }
+    }
+
+    fn view_select_toggle<'a>(
+        &self,
+        pkg: &Package,
+        is_installed: bool,
+        batch_selected: bool,
+    ) -> Element<'a, Message> {
+        let glyph = if !batch_selected {
+            ""
+        } else if is_installed {
+            "×"
+        } else {
+            "✓"
+        };
+        button(
+            container(text(glyph).size(12))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fixed(24.0))
+        .height(Length::Fixed(24.0))
+        .padding(0)
+        .style(theme::select_circle_style(
+            self.dark_mode,
+            batch_selected,
+            is_installed,
+        ))
+        .on_press(Message::ToggleBatchSelect(pkg.install_target(), pkg.kind))
+        .into()
+    }
+
+    fn view_package_badges<'a>(
+        &self,
+        pkg: &'a Package,
+        is_installed: bool,
+        batch_selected: bool,
+        font_size: f32,
+        pad: [u16; 2],
+    ) -> Row<'a, Message> {
+        let c = theme::colors(self.dark_mode);
+        let (kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
+            (c.cask, c.cask_soft)
+        } else {
+            (c.formula, c.formula_soft)
+        };
+        let is_custom_tap = pkg.is_custom_tap();
+        let mut badges = row![
+            container(text(pkg.kind.label()).size(font_size).color(kind_fg))
+                .padding(pad)
+                .style(theme::badge_style(kind_bg)),
+            container(
+                text(Self::source_badge_label(pkg))
+                    .size(font_size)
+                    .color(if is_custom_tap {
+                        c.accent
+                    } else {
+                        c.text_muted
+                    })
+            )
+            .padding(pad)
+            .style(theme::badge_style(if is_custom_tap {
+                c.accent_soft
+            } else {
+                c.bg_card_hover
+            })),
+        ]
+        .spacing(5);
+
+        if batch_selected {
+            let (label, fg, bg) = if is_installed {
+                ("Will remove", c.danger, c.danger_soft)
+            } else {
+                ("Will install", c.accent, c.accent_soft)
+            };
+            badges = badges.push(
+                container(text(label).size(font_size).color(fg))
+                    .padding(pad)
+                    .style(theme::badge_style(bg)),
+            );
+        } else if pkg.outdated && !pkg.pinned {
+            badges = badges.push(
+                container(text("Update available").size(font_size).color(c.warning))
+                    .padding(pad)
+                    .style(theme::badge_style(c.warning_soft)),
+            );
+        } else if is_installed {
+            badges = badges.push(
+                container(text("Installed").size(font_size).color(c.success))
+                    .padding(pad)
+                    .style(theme::badge_style(c.success_soft)),
+            );
+        }
+
+        if pkg.pinned {
+            badges = badges.push(
+                container(text("Pinned").size(font_size).color(c.text_muted))
+                    .padding(pad)
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        }
+        if pkg.deprecated || pkg.disabled {
+            badges = badges.push(
+                container(
+                    text(if pkg.disabled {
+                        "Disabled"
+                    } else {
+                        "Deprecated"
+                    })
+                    .size(font_size)
+                    .color(c.danger),
+                )
+                .padding(pad)
+                .style(theme::badge_style(c.danger_soft)),
+            );
+        }
+
+        badges
+    }
+
     pub(super) fn view_package_row<'a>(
         &self,
         pkg: &'a Package,
@@ -167,70 +295,11 @@ impl BrewLinuxApp {
                 k == &pkg.kind && (n == &pkg.full_name || (!pkg.is_custom_tap() && n == &pkg.name))
             })
             .unwrap_or(false);
+        let batch_selected = self.is_batch_selected(pkg);
+        let show_select = self.select_mode || !self.batch_selected.is_empty();
 
-        let (_, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
-            ("C", c.cask, c.cask_soft)
-        } else {
-            ("F", c.formula, c.formula_soft)
-        };
-
-        let icon_box = self.view_package_icon(pkg, 34.0, 14.0);
-
-        let is_custom_tap = pkg.is_custom_tap();
-        let mut badges = row![
-            container(text(pkg.kind.label()).size(11).color(kind_fg))
-                .padding([2, 7])
-                .style(theme::badge_style(kind_bg)),
-            container(text(&pkg.tap).size(11).color(if is_custom_tap {
-                c.accent
-            } else {
-                c.text_muted
-            }))
-            .padding([2, 7])
-            .style(theme::badge_style(if is_custom_tap {
-                c.accent_soft
-            } else {
-                c.bg_card_hover
-            })),
-        ]
-        .spacing(6);
-
-        if is_installed {
-            badges = badges.push(
-                container(text("Installed").size(11).color(c.success))
-                    .padding([2, 7])
-                    .style(theme::badge_style(c.success_soft)),
-            );
-        }
-        if pkg.outdated {
-            badges = badges.push(
-                container(text("Outdated").size(11).color(c.warning))
-                    .padding([2, 7])
-                    .style(theme::badge_style(c.warning_soft)),
-            );
-        }
-        if pkg.pinned {
-            badges = badges.push(
-                container(text("Pinned").size(11).color(c.text_muted))
-                    .padding([2, 7])
-                    .style(theme::badge_style(c.bg_card_hover)),
-            );
-        }
-        if pkg.deprecated || pkg.disabled {
-            badges = badges.push(
-                container(
-                    text(if pkg.disabled {
-                        "Disabled"
-                    } else {
-                        "Deprecated"
-                    })
-                    .size(11)
-                    .color(c.danger),
-                )
-                .padding([2, 7])
-                .style(theme::badge_style(c.danger_soft)),
-            );
-        }
+        let icon_box = self.view_package_icon(pkg, 40.0, 16.0);
+        let badges = self.view_package_badges(pkg, is_installed, batch_selected, 10.5, [2, 8]);
 
         let desc = pkg.description.as_deref().unwrap_or("");
         let version = pkg
@@ -239,44 +308,60 @@ impl BrewLinuxApp {
             .or(pkg.stable_version.as_deref())
             .unwrap_or("");
 
-        let mut right_col = row![
-            container(text(version).size(11).color(c.text_muted))
-                .padding([3, 8])
-                .style(theme::badge_style(c.bg_card_hover)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if let Some(action_el) = self.view_row_card_action(pkg, is_installed, [5, 10]) {
-            right_col = right_col.push(action_el);
+        let mut right_col = Row::new().spacing(8).align_y(Alignment::Center);
+        if !version.is_empty() && !batch_selected {
+            right_col = right_col.push(
+                container(text(version).size(11).color(c.text_muted))
+                    .padding([3, 9])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
+        }
+        if !show_select {
+            if let Some(action_el) = self.view_row_card_action(pkg, is_installed, [5, 11]) {
+                right_col = right_col.push(action_el);
+            }
+        }
+        if show_select {
+            right_col = right_col.push(self.view_select_toggle(pkg, is_installed, batch_selected));
         }
 
         let content = row![
             icon_box,
             column![
-                row![text(&pkg.display_name).size(15).color(c.text_primary), badges]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                text(desc).size(12).color(c.text_muted),
+                row![
+                    text(&pkg.display_name).size(14.5).color(c.text_primary),
+                    badges,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                container(text(desc).size(12).color(c.text_muted))
+                    .height(Length::Fixed(17.0))
+                    .clip(true),
             ]
-            .spacing(4)
+            .spacing(3)
             .width(Length::Fill),
             right_col,
         ]
         .align_y(Alignment::Center)
         .spacing(12);
 
-        button(
-            container(content)
-                .padding([12, 14])
-                .width(Length::Fill)
-                .style(theme::row_card_style(dark, is_selected)),
-        )
-        .padding(0)
-        .width(Length::Fill)
-        .style(button::text)
-        .on_press(Message::SelectPackage(pkg.full_name.clone(), pkg.kind))
-        .into()
+        let on_press_msg = if self.select_mode {
+            Message::ToggleBatchSelect(pkg.install_target(), pkg.kind)
+        } else {
+            Message::SelectPackage(pkg.full_name.clone(), pkg.kind)
+        };
+
+        button(content)
+            .padding([10, 14])
+            .width(Length::Fill)
+            .style(theme::row_card_button_style(
+                dark,
+                is_selected,
+                batch_selected,
+                is_installed,
+            ))
+            .on_press(on_press_msg)
+            .into()
     }
 
     pub(super) fn view_package_icon<'a>(
@@ -311,7 +396,7 @@ impl BrewLinuxApp {
                 .height(size)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center)
-                .style(theme::badge_style(kind_bg))
+                .style(theme::icon_tile_style(kind_bg))
                 .into()
         }
     }
@@ -319,17 +404,27 @@ impl BrewLinuxApp {
     pub(super) fn view_mode_toggle(&self) -> Element<'_, Message> {
         let dark = self.dark_mode;
         row![
-            button(text("List").size(12))
-                .padding([6, 10])
-                .style(theme::pill_tab_style(dark, self.view_mode == ViewMode::List))
-                .on_press(Message::ViewModeChanged(ViewMode::List)),
             button(text("Grid").size(12))
-                .padding([6, 10])
+                .padding([6, 12])
                 .style(theme::pill_tab_style(dark, self.view_mode == ViewMode::Grid))
                 .on_press(Message::ViewModeChanged(ViewMode::Grid)),
+            button(text("List").size(12))
+                .padding([6, 12])
+                .style(theme::pill_tab_style(dark, self.view_mode == ViewMode::List))
+                .on_press(Message::ViewModeChanged(ViewMode::List)),
         ]
         .spacing(4)
         .into()
+    }
+
+    pub(super) fn view_select_mode_button(&self) -> Element<'_, Message> {
+        let active = self.select_mode || !self.batch_selected.is_empty();
+        let label = if active { "Done" } else { "Select" };
+        button(text(label).size(12))
+            .padding([6, 14])
+            .style(theme::pill_tab_style(self.dark_mode, active))
+            .on_press(Message::ToggleSelectMode)
+            .into()
     }
 
     pub(super) fn view_package_card<'a>(
@@ -347,55 +442,12 @@ impl BrewLinuxApp {
                 k == &pkg.kind && (n == &pkg.full_name || (!pkg.is_custom_tap() && n == &pkg.name))
             })
             .unwrap_or(false);
+        let batch_selected = self.is_batch_selected(pkg);
+        let show_select = self.select_mode || !self.batch_selected.is_empty();
 
-        let (_, kind_fg, kind_bg) = if pkg.kind == PackageKind::Cask {
-            ("C", c.cask, c.cask_soft)
-        } else {
-            ("F", c.formula, c.formula_soft)
-        };
-
-        let icon_box = self.view_package_icon(pkg, 36.0, 15.0);
-
-        let is_custom_tap = pkg.is_custom_tap();
-        let mut badges = row![
-            container(text(pkg.kind.label()).size(10).color(kind_fg))
-                .padding([2, 6])
-                .style(theme::badge_style(kind_bg)),
-            container(text(&pkg.tap).size(10).color(if is_custom_tap {
-                c.accent
-            } else {
-                c.text_muted
-            }))
-            .padding([2, 6])
-            .style(theme::badge_style(if is_custom_tap {
-                c.accent_soft
-            } else {
-                c.bg_card_hover
-            })),
-        ]
-        .spacing(4);
-
-        if is_installed {
-            badges = badges.push(
-                container(text("Installed").size(10).color(c.success))
-                    .padding([2, 6])
-                    .style(theme::badge_style(c.success_soft)),
-            );
-        } else if pkg.deprecated || pkg.disabled {
-            badges = badges.push(
-                container(
-                    text(if pkg.disabled {
-                        "Disabled"
-                    } else {
-                        "Deprecated"
-                    })
-                    .size(10)
-                    .color(c.danger),
-                )
-                .padding([2, 6])
-                .style(theme::badge_style(c.danger_soft)),
-            );
-        }
+        // Prominent 52px icon on the left, matching CachyOS AppCard layout.
+        let icon_box = self.view_package_icon(pkg, 52.0, 21.0);
+        let badges = self.view_package_badges(pkg, is_installed, batch_selected, 10.0, [2, 8]);
 
         let desc = pkg.description.as_deref().unwrap_or("");
         let version = pkg
@@ -404,51 +456,67 @@ impl BrewLinuxApp {
             .or(pkg.stable_version.as_deref())
             .unwrap_or("");
 
-        let mut footer = row![
-            container(text(version).size(10).color(c.text_muted))
-                .padding([2, 7])
-                .style(theme::badge_style(c.bg_card_hover)),
-            horizontal_space(),
+        let mut title_row = row![
+            container(text(&pkg.display_name).size(15).color(c.text_primary))
+                .width(Length::Fill)
+                .clip(true),
         ]
-        .spacing(6)
+        .spacing(8)
         .align_y(Alignment::Center);
 
-        if let Some(action_el) = self.view_row_card_action(pkg, is_installed, [4, 10]) {
-            footer = footer.push(action_el);
+        if show_select {
+            title_row = title_row.push(self.view_select_toggle(pkg, is_installed, batch_selected));
+        } else if !version.is_empty() {
+            title_row = title_row.push(
+                container(text(version).size(10.5).color(c.text_muted))
+                    .padding([2, 8])
+                    .style(theme::badge_style(c.bg_card_hover)),
+            );
         }
 
-        let content = column![
-            row![
-                icon_box,
-                column![
-                    text(&pkg.display_name).size(14).color(c.text_primary),
-                    badges,
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            container(text(desc).size(12).color(c.text_muted))
-                .height(Length::Fill)
-                .clip(true),
-            footer,
-        ]
-        .spacing(10)
-        .height(Length::Fill);
+        let mut footer_row = row![badges, horizontal_space()]
+            .spacing(6)
+            .align_y(Alignment::Center);
 
-        button(
-            container(content)
-                .padding(14)
-                .width(Length::Fill)
-                .height(Length::Fixed(164.0))
-                .style(theme::row_card_style(dark, is_selected)),
-        )
-        .padding(0)
-        .width(Length::FillPortion(1))
-        .style(button::text)
-        .on_press(Message::SelectPackage(pkg.full_name.clone(), pkg.kind))
-        .into()
+        if !show_select {
+            if let Some(action_el) = self.view_row_card_action(pkg, is_installed, [4, 10]) {
+                footer_row = footer_row.push(action_el);
+            }
+        }
+
+        let text_col = column![
+            title_row,
+            container(text(desc).size(12).color(c.text_muted))
+                .height(Length::Fixed(34.0))
+                .clip(true),
+            footer_row,
+        ]
+        .spacing(5)
+        .width(Length::Fill);
+
+        let content = row![icon_box, text_col]
+            .spacing(14)
+            .align_y(Alignment::Center)
+            .height(Length::Fill);
+
+        let on_press_msg = if self.select_mode {
+            Message::ToggleBatchSelect(pkg.install_target(), pkg.kind)
+        } else {
+            Message::SelectPackage(pkg.full_name.clone(), pkg.kind)
+        };
+
+        button(content)
+            .padding([12, 14])
+            .width(Length::FillPortion(1))
+            .height(Length::Fixed(116.0))
+            .style(theme::row_card_button_style(
+                dark,
+                is_selected,
+                batch_selected,
+                is_installed,
+            ))
+            .on_press(on_press_msg)
+            .into()
     }
 
     pub(super) fn view_package_collection<'a>(
@@ -464,10 +532,10 @@ impl BrewLinuxApp {
                 col
             }
             ViewMode::Grid => {
-                let cols = if self.selected_package.is_some() { 2 } else { 3 };
-                let mut grid = Column::new().spacing(10);
+                let cols = if self.selected_package.is_some() { 1 } else { 2 };
+                let mut grid = Column::new().spacing(12);
                 for chunk in items.chunks(cols) {
-                    let mut row_items = Row::new().spacing(10);
+                    let mut row_items = Row::new().spacing(12);
                     for (pkg, is_inst) in chunk {
                         row_items = row_items.push(self.view_package_card(pkg, *is_inst));
                     }
@@ -480,6 +548,129 @@ impl BrewLinuxApp {
                 grid
             }
         }
+    }
+
+    pub(super) fn view_selection_bar(&self) -> Option<Element<'_, Message>> {
+        if self.batch_selected.is_empty() {
+            return None;
+        }
+        let dark = self.dark_mode;
+        let c = theme::colors(dark);
+        let remove_targets = self.batch_remove_targets();
+        let install_targets = self.batch_install_targets();
+        let remove_cnt = remove_targets.len();
+        let install_cnt = install_targets.len();
+        let total = remove_cnt + install_cnt;
+        if total == 0 {
+            return None;
+        }
+        let for_removal_only = remove_cnt > 0 && install_cnt == 0;
+        let has_remove_cask = remove_targets.iter().any(|(_, k)| *k == PackageKind::Cask);
+
+        let mut names: Vec<String> = remove_targets
+            .iter()
+            .chain(install_targets.iter())
+            .map(|(t, _)| t.rsplit('/').next().unwrap_or(t).to_string())
+            .collect();
+        let extra = names.len().saturating_sub(5);
+        names.truncate(5);
+        let summary_names = if extra > 0 {
+            format!("{}, +{extra} more", names.join(", "))
+        } else {
+            names.join(", ")
+        };
+
+        let mut actions = Row::new().spacing(8).align_y(Alignment::Center);
+        if self.confirm_batch_remove && remove_cnt > 0 {
+            if has_remove_cask {
+                actions = actions.push(
+                    checkbox("Include --zap for casks", self.batch_remove_zap)
+                        .size(16)
+                        .style(theme::checkbox_style(dark))
+                        .on_toggle(Message::ToggleBatchRemoveZap),
+                );
+            }
+            actions = actions.push(
+                button(text("Cancel").size(12))
+                    .padding([7, 14])
+                    .style(theme::pill_tab_style(dark, false))
+                    .on_press(Message::CancelBatchRemove),
+            );
+            actions = actions.push(
+                button(text(format!("Confirm Remove ({remove_cnt})")).size(12))
+                    .padding([7, 16])
+                    .style(theme::danger_pill_button_style(dark))
+                    .on_press(Message::ConfirmBatchRemove),
+            );
+        } else {
+            actions = actions.push(
+                button(text("Clear").size(12))
+                    .padding([7, 14])
+                    .style(theme::pill_tab_style(dark, false))
+                    .on_press(Message::ClearBatchSelection),
+            );
+            if remove_cnt > 0 {
+                let label = if install_cnt > 0 {
+                    format!("Remove ({remove_cnt})")
+                } else if remove_cnt == 1 {
+                    "Remove 1 package".to_string()
+                } else {
+                    format!("Remove {remove_cnt} packages")
+                };
+                actions = actions.push(
+                    button(text(label).size(12))
+                        .padding([7, 16])
+                        .style(theme::danger_pill_button_style(dark))
+                        .on_press(Message::RequestBatchRemove),
+                );
+            }
+            if install_cnt > 0 {
+                let label = if remove_cnt > 0 {
+                    format!("Install ({install_cnt})")
+                } else if install_cnt == 1 {
+                    "Install 1 package".to_string()
+                } else {
+                    format!("Install {install_cnt} packages")
+                };
+                actions = actions.push(
+                    button(text(label).size(12))
+                        .padding([7, 16])
+                        .style(theme::pill_tab_style(dark, true))
+                        .on_press(Message::BatchInstallSelected),
+                );
+            }
+        }
+
+        let heading = if self.confirm_batch_remove {
+            format!("Remove {remove_cnt} selected package(s)?")
+        } else if total == 1 {
+            "1 package selected".to_string()
+        } else {
+            format!("{total} packages selected")
+        };
+
+        let bar = container(
+            row![
+                column![
+                    text(heading).size(14).color(if self.confirm_batch_remove {
+                        c.danger
+                    } else {
+                        c.text_primary
+                    }),
+                    container(text(summary_names).size(11.5).color(c.text_muted)).clip(true),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                actions,
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        )
+        .padding([12, 18])
+        .width(Length::Fill)
+        .style(theme::selection_bar_style(dark, for_removal_only || self.confirm_batch_remove));
+
+        Some(bar.into())
     }
 
     pub(super) fn view_detail_pane(&self, pkg: Package) -> Element<'_, Message> {

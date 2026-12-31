@@ -142,23 +142,136 @@ pub fn badge_style(bg: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(bg.into()),
         border: Border {
-            radius: 6.0.into(),
+            radius: 999.0.into(),
             ..Default::default()
         },
         ..Default::default()
     }
 }
 
-pub fn row_card_style(dark: bool, selected: bool) -> impl Fn(&Theme) -> container::Style {
-    let c = colors(dark);
+pub fn icon_tile_style(bg: Color) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
-        background: Some(if selected { c.bg_card_hover } else { c.bg_card }.into()),
+        background: Some(bg.into()),
         border: Border {
-            color: if selected { c.accent } else { c.border },
-            width: if selected { 1.5 } else { 1.0 },
-            radius: 10.0.into(),
+            radius: 12.0.into(),
+            ..Default::default()
         },
         ..Default::default()
+    }
+}
+
+pub fn selection_bar_style(
+    dark: bool,
+    for_removal: bool,
+) -> impl Fn(&Theme) -> container::Style {
+    let c = colors(dark);
+    move |_| container::Style {
+        background: Some(c.bg_card.into()),
+        border: Border {
+            color: if for_removal { c.danger } else { c.accent },
+            width: 1.5,
+            radius: 14.0.into(),
+        },
+        shadow: Shadow {
+            color: Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.35 } else { 0.12 }),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 14.0,
+        },
+        ..Default::default()
+    }
+}
+
+pub fn select_circle_style(
+    dark: bool,
+    checked: bool,
+    for_removal: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let c = colors(dark);
+    let ink = if for_removal { c.danger } else { c.accent };
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if checked {
+            ink
+        } else if hovered {
+            if for_removal {
+                c.danger_soft
+            } else {
+                c.accent_soft
+            }
+        } else {
+            c.bg_card
+        };
+        let border_color = if checked || hovered { ink } else { c.text_muted };
+        let text_color = if checked {
+            if for_removal {
+                rgb8(255, 255, 255)
+            } else {
+                rgb8(17, 24, 39)
+            }
+        } else {
+            border_color
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: if checked { 0.0 } else { 1.5 },
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn row_card_button_style(
+    dark: bool,
+    selected: bool,
+    batch_selected: bool,
+    for_removal: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let c = colors(dark);
+    let batch_ink = if for_removal { c.danger } else { c.accent };
+    let batch_bg = if for_removal {
+        c.danger_soft
+    } else {
+        c.accent_soft
+    };
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let bg = if batch_selected {
+            batch_bg
+        } else if selected || hovered {
+            c.bg_card_hover
+        } else {
+            c.bg_card
+        };
+        let border_color = if batch_selected {
+            batch_ink
+        } else if selected || hovered {
+            c.accent
+        } else {
+            c.border
+        };
+        let border_width = if batch_selected || selected {
+            1.5
+        } else {
+            1.0
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: c.text_primary,
+            border: Border {
+                color: border_color,
+                width: border_width,
+                radius: 12.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, if dark { 0.16 } else { 0.04 }),
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 6.0,
+            },
+        }
     }
 }
 
@@ -207,7 +320,56 @@ pub fn pill_tab_style(dark: bool, active: bool) -> impl Fn(&Theme, button::Statu
             border: Border {
                 color: if active { c.accent } else { c.border },
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn soft_pill_button_style(
+    dark: bool,
+    active: bool,
+    tint: Color,
+    tint_soft: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let c = colors(dark);
+    move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, border_color, text_color) = if active {
+            (tint, tint, rgb8(17, 24, 39))
+        } else if hovered {
+            (tint_soft, tint, tint)
+        } else {
+            (c.bg_card, c.border, c.text_primary)
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}
+
+pub fn danger_pill_button_style(dark: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    let c = colors(dark);
+    move |_, status| {
+        let (bg, text_color) = match status {
+            button::Status::Hovered => (rgb8(220, 38, 38), rgb8(255, 255, 255)),
+            button::Status::Disabled => (c.danger_soft, c.danger),
+            _ => (c.danger, rgb8(255, 255, 255)),
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color,
+            border: Border {
+                radius: 999.0.into(),
+                ..Default::default()
             },
             ..Default::default()
         }

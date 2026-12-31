@@ -254,6 +254,39 @@ impl BrewLinuxApp {
         self.package_matching_job(pkg).map(|(_, action)| action)
     }
 
+    pub(super) fn is_batch_selected(&self, pkg: &Package) -> bool {
+        self.batch_selected
+            .contains(&(pkg.install_target(), pkg.kind))
+    }
+
+    pub(super) fn is_installed_target(&self, target: &str, kind: PackageKind) -> bool {
+        self.installed
+            .iter()
+            .any(|p| p.kind == kind && (p.install_target() == target || p.full_name == target))
+    }
+
+    pub(super) fn batch_remove_targets(&self) -> Vec<(String, PackageKind)> {
+        let mut out: Vec<(String, PackageKind)> = self
+            .batch_selected
+            .iter()
+            .filter(|(target, kind)| self.is_installed_target(target, *kind))
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    }
+
+    pub(super) fn batch_install_targets(&self) -> Vec<(String, PackageKind)> {
+        let mut out: Vec<(String, PackageKind)> = self
+            .batch_selected
+            .iter()
+            .filter(|(target, kind)| !self.is_installed_target(target, *kind))
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    }
+
     pub(super) fn is_target_busy(&self, name: &str, kind: PackageKind) -> bool {
         let short = name.rsplit('/').next().unwrap_or(name);
         let full = self
